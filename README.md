@@ -1,7 +1,7 @@
 # PureComic
 
 [![CI](https://github.com/dongsheng512/PureComic/actions/workflows/ci.yml/badge.svg)](https://github.com/dongsheng512/PureComic/actions/workflows/ci.yml)
-[![version](https://img.shields.io/badge/version-v0.5.0-6bb6ff)](https://github.com/dongsheng512/PureComic/tags)
+[![version](https://img.shields.io/badge/version-v1.0.0-6bb6ff)](https://github.com/dongsheng512/PureComic/tags)
 
 本地优先的 Apple Silicon macOS 原生 **漫画增强 + 阅读 + 书库** 应用。
 
@@ -9,7 +9,7 @@ Local-first native macOS (Apple Silicon) **comic enhancer, reader, and library**
 
 技术栈：**SwiftUI + AppKit (macOS 14+, Liquid Glass) + Rust `purecomic-daemon` + Core ML**
 
-当前版本：**v0.5.0**。引擎拉取与打包说明见 [scripts/README.md](scripts/README.md)。
+当前版本：**v1.0.0**。引擎拉取与打包说明见 [scripts/README.md](scripts/README.md)。
 
 ## 能做什么
 

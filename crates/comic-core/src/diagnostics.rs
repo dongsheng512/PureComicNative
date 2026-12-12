@@ -160,6 +160,35 @@ pub async fn export_diagnostics_zip(
         }
     }
 
+    // include trailing 256 KiB of daemon.log (redacted) if present
+    let daemon_log_path = if let Ok(dir) = std::env::var("PURECOMIC_LOG_DIR") {
+        PathBuf::from(dir).join("daemon.log")
+    } else if let Some(home) = std::env::var_os("HOME") {
+        PathBuf::from(home)
+            .join("Library")
+            .join("Logs")
+            .join("PureComic")
+            .join("daemon.log")
+    } else {
+        std::env::temp_dir()
+            .join("PureComic")
+            .join("Logs")
+            .join("daemon.log")
+    };
+    if daemon_log_path.is_file() {
+        if let Ok(bytes) = std::fs::read(&daemon_log_path) {
+            const MAX_LOG_TAIL: usize = 256 * 1024;
+            let tail = if bytes.len() > MAX_LOG_TAIL {
+                &bytes[bytes.len() - MAX_LOG_TAIL..]
+            } else {
+                &bytes[..]
+            };
+            let text = String::from_utf8_lossy(tail);
+            let _ = zip.start_file("daemon.log", opts);
+            let _ = zip.write_all(redact(&text, cfg).as_bytes());
+        }
+    }
+
     zip.finish()
         .map_err(|e| crate::error::AppError::internal(format!("zip finish: {e}")))?;
     Ok(path)
@@ -185,5 +214,37 @@ mod tests {
             redact(&text, &cfg),
             "source=$WORK log=$WORK/jobs/x/manifest.json"
         );
+    }
+
+    #[tokio::test]
+    async fn export_diagnostics_embeds_redacted_daemon_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let home = std::env::var("HOME").unwrap_or_else(|_| "/Users/test".into());
+        std::fs::write(
+            log_dir.join("daemon.log"),
+            format!("INFO started home={home}/Books/a.cbz\n"),
+        )
+        .unwrap();
+        std::env::set_var("PURECOMIC_LOG_DIR", &log_dir);
+
+        let cfg = AppConfig {
+            work_root: dir.path().join("work"),
+            allow_mock_fallback: true,
+            ..Default::default()
+        };
+        cfg.ensure_dirs().unwrap();
+        let engine = Arc::new(comic_engines::MockEngine::default());
+        let zip_path = export_diagnostics_zip(&cfg, engine, None).await.unwrap();
+        std::env::remove_var("PURECOMIC_LOG_DIR");
+
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut entry = archive.by_name("daemon.log").expect("daemon.log in zip");
+        let mut content = String::new();
+        std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
+        assert!(!content.contains(&home));
+        assert!(content.contains("~/Books/a.cbz"));
     }
 }

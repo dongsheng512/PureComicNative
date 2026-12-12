@@ -1,0 +1,49 @@
+name: release
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: PureComic macOS arm64 Release
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Verify Rust and Swift tests
+        env:
+          PURECOMIC_COREML_COMPUTE: cpu
+        run: |
+          cargo test --workspace
+          PURECOMIC_DAEMON_BIN="$PWD/target/debug/purecomic-daemon" swift test --package-path apps/macos
+
+      - name: Fetch Core ML models (when absent)
+        run: |
+          ./scripts/fetch-realesrgan-coreml.sh
+          ./scripts/fetch-animevideo-coreml.sh
+          pip3 install torch coremltools
+          ./scripts/fetch-realcugan-coreml.sh
+
+      - name: Build PureComic.app and DMG
+        env:
+          CODESIGN_IDENTITY: ${{ secrets.CODESIGN_IDENTITY || '-' }}
+        run: ./scripts/package-macos-native.sh
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist-native/PureComic-*.dmg
+          generate_release_notes: true

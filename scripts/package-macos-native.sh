@@ -139,7 +139,11 @@ if [[ "$APP_ONLY" == "false" ]]; then
   ln -s /Applications "$STAGING/Applications"
   rm -f "$DMG_PATH"
   echo "==> [6/6] Creating DMG: $DMG_PATH..."
-  hdiutil create -volname "PureComic" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
+  if diskutil image create from --help >/dev/null 2>&1; then
+    diskutil image create from --format UDZO --volumeName "PureComic" "$STAGING" "$DMG_PATH"
+  else
+    hdiutil create -volname "PureComic" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
+  fi
 fi
 
 # Prevent duplicate Launchpad entries from build-product .app

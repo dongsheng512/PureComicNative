@@ -86,6 +86,13 @@ public struct DiagnosticsView: View {
                         }
                         .disabled(vm.doctorReport == nil)
 
+                        Button("打开日志目录") {
+                            let logDir = FileManager.default.homeDirectoryForCurrentUser
+                                .appendingPathComponent("Library/Logs/PureComic", isDirectory: true)
+                            try? FileManager.default.createDirectory(at: logDir, withIntermediateDirectories: true)
+                            NSWorkspace.shared.open(logDir)
+                        }
+
                         if copiedFeedback {
                             Text("已复制")
                                 .font(.caption)

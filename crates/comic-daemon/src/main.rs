@@ -78,8 +78,9 @@ fn send_json_line<T: serde::Serialize>(tx: &mpsc::UnboundedSender<String>, value
 
 #[tokio::main]
 async fn main() {
+    let log_writer = comic_daemon::log_rotator::RotatingLogWriter::default_daemon();
     tracing_subscriber::fmt()
-        .with_writer(std::io::stderr)
+        .with_writer(log_writer)
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env()
                 .unwrap_or_else(|_| "info,comic_core=debug".into()),
