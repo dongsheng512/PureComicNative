@@ -16,7 +16,7 @@ version = "1.0.0"
 edition = "2021"
 license = "Apache-2.0"
 authors = ["PureComic contributors"]
-repository = "https://github.com/dongsheng512/PureComic"
+repository = "https://github.com/dongsheng512/PureComicNative"
 
 [workspace.dependencies]
 comic-core = { path = "crates/comic-core" }

@@ -1,7 +1,7 @@
 # PureComic
 
-[![CI](https://github.com/dongsheng512/PureComic/actions/workflows/ci.yml/badge.svg)](https://github.com/dongsheng512/PureComic/actions/workflows/ci.yml)
-[![version](https://img.shields.io/badge/version-v1.0.0-6bb6ff)](https://github.com/dongsheng512/PureComic/tags)
+[![CI](https://github.com/dongsheng512/PureComicNative/actions/workflows/ci.yml/badge.svg)](https://github.com/dongsheng512/PureComicNative/actions/workflows/ci.yml)
+[![version](https://img.shields.io/badge/version-v1.0.0-6bb6ff)](https://github.com/dongsheng512/PureComicNative/tags)
 
 本地优先的 Apple Silicon macOS 原生 **漫画增强 + 阅读 + 书库** 应用。
 
