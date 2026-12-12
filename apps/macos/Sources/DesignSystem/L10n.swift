@@ -47,6 +47,17 @@ public enum L10n {
             code = "en"
         }
 
+        if let url = Bundle.module.url(
+            forResource: "Localizable",
+            withExtension: "strings",
+            subdirectory: nil,
+            localization: code
+        ),
+           let table = NSDictionary(contentsOf: url) as? [String: String],
+           let value = table[key] {
+            return value
+        }
+
         if let path = Bundle.module.path(forResource: code, ofType: "lproj"),
            let langBundle = Bundle(path: path) {
             let value = langBundle.localizedString(forKey: key, value: "__MISSING__", table: nil)

@@ -67,8 +67,10 @@ pub(crate) fn open_rgb_capped(input: &Path, input_cap: u32) -> Result<RgbImage, 
         let mut rgb = RgbImage::new(rw, rh);
         for (dst, src) in rgb
             .as_mut()
-            .chunks_exact_mut(3)
-            .zip(rgba.as_raw().chunks_exact(4))
+            .as_chunks_mut::<3>()
+            .0
+            .iter_mut()
+            .zip(rgba.as_raw().as_chunks::<4>().0.iter())
         {
             let a = src[3] as u32;
             if a == 255 {

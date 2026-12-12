@@ -155,6 +155,22 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
 @Suite("ReaderViewModel Tests")
 @MainActor
 struct ReaderViewModelTests {
+    private func waitUntil(
+        timeout: Duration = .seconds(3),
+        interval: Duration = .milliseconds(25),
+        _ condition: @escaping @MainActor () async -> Bool
+    ) async throws -> Bool {
+        let clock = ContinuousClock()
+        let deadline = clock.now + timeout
+        while clock.now < deadline {
+            if await condition() {
+                return true
+            }
+            try await Task.sleep(for: interval)
+        }
+        return await condition()
+    }
+
     @Test("Page navigation evicts distant originalImages outside radius 1")
     func pageNavigationEvictsDistantImages() async throws {
         let fake = try FakeReaderDaemon(pageCount: 10)
@@ -166,8 +182,11 @@ struct ReaderViewModelTests {
         #expect(vm.originalImages[0] != nil)
 
         vm.goToPage(5)
-        try await Task.sleep(for: .milliseconds(200))
+        let ready = try await waitUntil {
+            vm.originalImages[5] != nil && vm.originalImages[0] == nil
+        }
 
+        #expect(ready)
         #expect(vm.originalImages[5] != nil)
         #expect(vm.originalImages[0] == nil)
     }
@@ -181,8 +200,12 @@ struct ReaderViewModelTests {
 
         await vm.open(entry: nil, sourcePath: uniqueSource, title: "AI Book", jobId: nil)
         vm.toggleAiQuick()
-        try await Task.sleep(for: .milliseconds(250))
+        let ready = try await waitUntil {
+            let callsEmpty = await fake.enhanceCalls.isEmpty
+            return vm.enhancedImages[0] != nil && !callsEmpty
+        }
 
+        #expect(ready)
         #expect(vm.aiEnhanceOn == true)
         #expect(vm.enhancedImages[0] != nil)
         #expect(await !fake.enhanceCalls.isEmpty)
