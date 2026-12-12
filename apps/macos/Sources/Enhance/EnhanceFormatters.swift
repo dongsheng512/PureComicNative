@@ -45,6 +45,19 @@ public enum EnhanceFormatters {
         }
     }
 
+    public static func queuePosition(for jobId: String, in jobs: [JobStatus]) -> Int? {
+        let queued = jobs.filter { $0.state == "pending" || $0.state == "queued" }
+        guard let idx = queued.firstIndex(where: { $0.jobId == jobId }) else { return nil }
+        return idx + 1
+    }
+
+    public static func jobBadgeText(for job: JobStatus, in jobs: [JobStatus]) -> String {
+        if let pos = queuePosition(for: job.jobId, in: jobs) {
+            return "排队 #\(pos)"
+        }
+        return jobStateLabel(job.stage ?? job.state)
+    }
+
     public static func cacheGroupLabel(_ id: CacheGroupId) -> String {
         switch id {
         case .mobi: return "MOBI / AZW3 解包缓存"

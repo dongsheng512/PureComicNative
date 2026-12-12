@@ -19,8 +19,8 @@ public enum MainTab: String, CaseIterable, Identifiable, Sendable {
 
     public var label: String {
         switch self {
-        case .library: return "书库"
-        case .enhance: return "增强"
+        case .library: return L10n.tr("tab.library", fallback: "书库")
+        case .enhance: return L10n.tr("tab.enhance", fallback: "增强")
         }
     }
 }
@@ -40,6 +40,9 @@ public final class AppCoordinator {
 
     public var appearance: AppAppearance {
         didSet { appearance.save() }
+    }
+    public var language: AppLanguage {
+        didSet { language.save() }
     }
 
     public var daemonPid: Int32?
@@ -61,6 +64,7 @@ public final class AppCoordinator {
         self.readerVM = ReaderViewModel(client: client)
         self.enhanceVM = EnhanceViewModel(client: client)
         self.appearance = AppAppearance.load()
+        self.language = AppLanguage.load()
 
         self.libraryVM.onOpenBook = { [weak self] entry, sourcePath, title, jobId in
             guard let self else { return }

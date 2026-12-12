@@ -1,7 +1,9 @@
 import AppKit
+import CryptoKit
 import Foundation
 import ImageIO
 import SwiftUI
+import UniformTypeIdentifiers
 
 public enum ImageIODecoder {
     /// Read pixel dimensions via ImageIO header without decoding the full bitmap.
@@ -80,6 +82,77 @@ public final class CoverImageCache {
 
     public static func cacheKey(path: String, len: UInt64?, mtime: UInt64?, maxPixelSize: Int) -> String {
         "\(path)|\(len ?? 0)|\(mtime ?? 0)|\(maxPixelSize)"
+    }
+}
+
+public final class CoverDiskCache: Sendable {
+    public static let shared = CoverDiskCache()
+
+    public let directoryURL: URL
+    public let maxEntries: Int
+
+    public init(directoryURL: URL? = nil, maxEntries: Int = 250) {
+        if let directoryURL {
+            self.directoryURL = directoryURL
+        } else {
+            let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+            let bundleId = Bundle.main.bundleIdentifier == "app.comic.enhance"
+                ? "app.comic.enhance"
+                : "app.comic.enhance.dev"
+            self.directoryURL = caches
+                .appendingPathComponent(bundleId, isDirectory: true)
+                .appendingPathComponent("cover-thumbs", isDirectory: true)
+        }
+        self.maxEntries = max(1, maxEntries)
+    }
+
+    public func fileURL(forKey key: String) -> URL {
+        let digest = SHA256.hash(data: Data(key.utf8))
+        let hex = digest.map { String(format: "%02x", $0) }.joined()
+        return directoryURL.appendingPathComponent("\(hex).heic")
+    }
+
+    public func loadCGImage(forKey key: String, maxPixelSize: CGFloat) -> CGImage? {
+        let url = fileURL(forKey: key)
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: maxPixelSize)
+    }
+
+    public func store(_ cgImage: CGImage, forKey key: String) {
+        let fm = FileManager.default
+        try? fm.createDirectory(at: directoryURL, withIntermediateDirectories: true)
+        let url = fileURL(forKey: key)
+
+        let typeId = UTType.heic.identifier as CFString
+        let dest = CGImageDestinationCreateWithURL(url as CFURL, typeId, 1, nil)
+            ?? CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
+        guard let dest else { return }
+        let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.82]
+        CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary)
+        if CGImageDestinationFinalize(dest) {
+            pruneIfNeeded()
+        }
+    }
+
+    public func pruneIfNeeded() {
+        let fm = FileManager.default
+        guard let urls = try? fm.contentsOfDirectory(
+            at: directoryURL,
+            includingPropertiesForKeys: [.contentModificationDateKey],
+            options: [.skipsHiddenFiles]
+        ), urls.count > maxEntries else {
+            return
+        }
+        let sorted = urls.sorted { a, b in
+            let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return da < db
+        }
+        let overflow = sorted.count - maxEntries
+        for url in sorted.prefix(overflow) {
+            try? fm.removeItem(at: url)
+        }
     }
 }
 
@@ -165,9 +238,17 @@ public struct AsyncCoverImage: View {
         }
         didAttempt = true
         let targetMax = maxPixelSize
-        let cg = await Task.detached(priority: .utility) {
+        let key = cacheKey
+        let cg = await Task.detached(priority: .utility) { () -> CGImage? in
+            if let diskHit = CoverDiskCache.shared.loadCGImage(forKey: key, maxPixelSize: targetMax) {
+                return diskHit
+            }
             let url = URL(fileURLWithPath: path)
-            return ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: targetMax)
+            guard let decoded = ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: targetMax) else {
+                return nil
+            }
+            CoverDiskCache.shared.store(decoded, forKey: key)
+            return decoded
         }.value
         guard !Task.isCancelled, let cg else { return }
         let nsImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))

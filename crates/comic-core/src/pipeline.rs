@@ -585,7 +585,7 @@ async fn enhance_directory_batch(
         let m = manifest.read().await;
         m.stats.pages_done
     };
-    let enhance_start = Instant::now();
+    let mut eta = EtaEstimator::new(initial_done);
     let poll_cancel = cancel.clone();
     let poll_manifest = manifest.clone();
     let poll_emit = on_progress.clone();
@@ -631,12 +631,9 @@ async fn enhance_directory_batch(
                     }
                     if changed {
                         m.refresh_stats();
-                        m.stats.eta_sec = compute_eta_sec(
-                            enhance_start,
-                            initial_done,
-                            m.stats.pages_done,
-                            m.stats.pages_total,
-                        );
+                        let now = Instant::now();
+                        eta.record(now, m.stats.pages_done);
+                        m.stats.eta_sec = eta.estimate(now, m.stats.pages_done, m.stats.pages_total);
                         if last_save.elapsed() >= MANIFEST_SAVE_MIN {
                             let _ = m.save();
                             last_save = Instant::now();
@@ -859,7 +856,7 @@ async fn enhance_parallel_pages(
         let m = manifest.read().await;
         (m.pages.len(), m.stats.pages_done)
     };
-    let enhance_start = Instant::now();
+    let mut eta = EtaEstimator::new(initial_done);
     // 引擎输出扩展名：output_format 显式指定时遵从，否则默认 png
     let out_ext = params.output_format.as_deref().unwrap_or("png");
     let mut last_save = Instant::now();
@@ -881,12 +878,9 @@ async fn enhance_parallel_pages(
             m.pages[idx].out_path = Some(output);
             m.pages[idx].status = PageStatus::Done;
             m.refresh_stats();
-            m.stats.eta_sec = compute_eta_sec(
-                enhance_start,
-                initial_done,
-                m.stats.pages_done,
-                m.stats.pages_total,
-            );
+            let now = Instant::now();
+            eta.record(now, m.stats.pages_done);
+            m.stats.eta_sec = eta.estimate(now, m.stats.pages_done, m.stats.pages_total);
             save_throttled(&m, &mut last_save)?;
             if let Some(cb) = &on_progress {
                 cb(ProgressEvent::from_manifest(&m, "enhance", Some(name)));
@@ -948,12 +942,9 @@ async fn enhance_parallel_pages(
                     m.pages[idx].status = PageStatus::Failed;
                 }
                 m.refresh_stats();
-                m.stats.eta_sec = compute_eta_sec(
-                    enhance_start,
-                    initial_done,
-                    m.stats.pages_done,
-                    m.stats.pages_total,
-                );
+                let now = Instant::now();
+                eta.record(now, m.stats.pages_done);
+                m.stats.eta_sec = eta.estimate(now, m.stats.pages_done, m.stats.pages_total);
                 save_throttled(&m, &mut last_save)?;
                 if let Some(cb) = &on_progress {
                     cb(ProgressEvent::from_manifest(&m, "enhance", Some(name)));
@@ -983,24 +974,51 @@ async fn enhance_parallel_pages(
     Ok(())
 }
 
-fn compute_eta_sec(
-    started: Instant,
-    initial_done: u32,
-    pages_done: u32,
-    pages_total: u32,
-) -> Option<u64> {
-    if pages_total == 0 || pages_done >= pages_total || pages_done <= initial_done {
-        return None;
+struct EtaEstimator {
+    samples: std::collections::VecDeque<(Instant, u32)>,
+}
+
+impl EtaEstimator {
+    const WINDOW: usize = 8;
+
+    fn new(initial_done: u32) -> Self {
+        Self::with_start(Instant::now(), initial_done)
     }
-    let newly_done = pages_done - initial_done;
-    let remaining = pages_total - pages_done;
-    let elapsed = started.elapsed().as_secs_f64();
-    if elapsed < 0.05 {
-        return None;
+
+    fn with_start(start: Instant, initial_done: u32) -> Self {
+        let mut samples = std::collections::VecDeque::with_capacity(Self::WINDOW);
+        samples.push_back((start, initial_done));
+        Self { samples }
     }
-    let per_page = elapsed / f64::from(newly_done);
-    let eta = (per_page * f64::from(remaining)).ceil() as u64;
-    Some(eta.max(1))
+
+    fn record(&mut self, now: Instant, pages_done: u32) {
+        if self.samples.back().is_some_and(|(_, d)| *d == pages_done) {
+            return;
+        }
+        if self.samples.len() >= Self::WINDOW {
+            self.samples.pop_front();
+        }
+        self.samples.push_back((now, pages_done));
+    }
+
+    fn estimate(&self, now: Instant, pages_done: u32, pages_total: u32) -> Option<u64> {
+        if pages_total == 0 || pages_done >= pages_total {
+            return None;
+        }
+        let (base_time, base_done) = self.samples.front().copied()?;
+        if pages_done <= base_done {
+            return None;
+        }
+        let elapsed = now.saturating_duration_since(base_time).as_secs_f64();
+        if elapsed < 0.05 {
+            return None;
+        }
+        let newly_done = pages_done - base_done;
+        let remaining = pages_total - pages_done;
+        let per_page = elapsed / f64::from(newly_done);
+        let eta = (per_page * f64::from(remaining)).ceil() as u64;
+        Some(eta.max(1))
+    }
 }
 
 pub(crate) fn recover_pages_from_indir(m: &mut JobManifest) {
@@ -1425,5 +1443,27 @@ mod tests {
         let index = index_output_dir(dir).expect("dir exists");
         assert_eq!(index.get("0001").unwrap().extension().unwrap(), "jpg");
         assert!(index_output_dir(&dir.join("missing")).is_none());
+    }
+
+    #[test]
+    fn eta_estimator_drops_warmup_outlier_and_handles_bounds() {
+        let t0 = Instant::now();
+        let mut eta = EtaEstimator::with_start(t0, 0);
+        assert_eq!(eta.estimate(t0, 0, 20), None);
+
+        // Page 1 takes 10s (warmup), then pages 2..10 take 1s each.
+        let mut cur = t0 + Duration::from_secs(10);
+        eta.record(cur, 1);
+        for p in 2..=10 {
+            cur += Duration::from_secs(1);
+            eta.record(cur, p);
+        }
+        // Sliding window of 8 drops t0/page1 warmup; remaining 10 pages at ~1s/page -> ~10s.
+        let est = eta.estimate(cur, 10, 20).expect("eta");
+        assert!(
+            (9..=11).contains(&est),
+            "expected ~10s after warmup dropped, got {est}s"
+        );
+        assert_eq!(eta.estimate(cur, 20, 20), None);
     }
 }

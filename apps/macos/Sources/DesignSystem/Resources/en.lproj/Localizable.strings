@@ -1,0 +1,11 @@
+"tab.library" = "Library";
+"tab.enhance" = "Enhance";
+"library.filter.all" = "All Comics";
+"reader.mode.single" = "Single";
+"reader.mode.double" = "Double";
+"reader.mode.webtoon" = "Webtoon";
+"settings.language" = "Language";
+"settings.language.system" = "System";
+"settings.language.zhHans" = "简体中文";
+"settings.language.en" = "English";
+"queue.pending" = "Queued";

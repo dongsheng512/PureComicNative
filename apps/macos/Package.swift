@@ -3,6 +3,7 @@ import PackageDescription
 
 let package = Package(
     name: "PureComic",
+    defaultLocalization: "zh-Hans",
     platforms: [
         .macOS(.v14)
     ],
@@ -19,7 +20,8 @@ let package = Package(
             name: "DaemonClient"
         ),
         .target(
-            name: "DesignSystem"
+            name: "DesignSystem",
+            resources: [.process("Resources")]
         ),
         .target(
             name: "Library",

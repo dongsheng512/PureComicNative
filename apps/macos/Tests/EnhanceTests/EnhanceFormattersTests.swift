@@ -20,6 +20,24 @@ struct EnhanceFormattersTests {
         #expect(EnhanceFormatters.isJobActive("cancelled") == false)
     }
 
+    @Test("Queue position badges number pending jobs sequentially")
+    func queuePositionBadges() throws {
+        let json = """
+        [
+          {"jobId":"j1","state":"running","source":"/a.cbz","pagesDone":2,"pagesTotal":10,"stage":"enhance"},
+          {"jobId":"j2","state":"pending","source":"/b.cbz","pagesDone":0,"pagesTotal":10},
+          {"jobId":"j3","state":"queued","source":"/c.cbz","pagesDone":0,"pagesTotal":10}
+        ]
+        """
+        let jobs = try JSONDecoder().decode([JobStatus].self, from: Data(json.utf8))
+        #expect(EnhanceFormatters.queuePosition(for: "j1", in: jobs) == nil)
+        #expect(EnhanceFormatters.queuePosition(for: "j2", in: jobs) == 1)
+        #expect(EnhanceFormatters.queuePosition(for: "j3", in: jobs) == 2)
+        #expect(EnhanceFormatters.jobBadgeText(for: jobs[0], in: jobs) == "enhance")
+        #expect(EnhanceFormatters.jobBadgeText(for: jobs[1], in: jobs) == "排队 #1")
+        #expect(EnhanceFormatters.jobBadgeText(for: jobs[2], in: jobs) == "排队 #2")
+    }
+
     @Test("Cache group labels and data URL image decoding")
     func cacheLabelsAndDataUrl() {
         #expect(EnhanceFormatters.cacheGroupLabel(.readerEnhance) == "阅读器 AI 增强缓存")

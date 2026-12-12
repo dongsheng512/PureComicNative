@@ -31,6 +31,11 @@ mkdir -p "$MACOS_DIR" "$RES_DIR"
 cp "$ROOT/apps/macos/.build/debug/PureComic" "$MACOS_DIR/PureComic"
 xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$MACOS_DIR/PureComic" "$MACOS_DIR/PureComic"
 cp "$ROOT/target/debug/purecomic-daemon" "$MACOS_DIR/purecomic-daemon"
+for bundle in "$ROOT/apps/macos/.build/debug"/*.bundle; do
+  if [[ -d "$bundle" ]]; then
+    cp -R "$bundle" "$RES_DIR/"
+  fi
+done
 ln -sfn "$ROOT/third_party" "$RES_DIR/third_party"
 if [[ -f "$ROOT/apps/macos/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/apps/macos/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"

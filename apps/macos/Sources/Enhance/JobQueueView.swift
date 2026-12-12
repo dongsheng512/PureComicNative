@@ -60,7 +60,7 @@ public struct JobQueueView: View {
 
                 Spacer()
 
-                Text(EnhanceFormatters.jobStateLabel(job.stage ?? job.state))
+                Text(EnhanceFormatters.jobBadgeText(for: job, in: vm.jobs))
                     .font(.caption2.weight(.semibold))
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)

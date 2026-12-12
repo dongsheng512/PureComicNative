@@ -339,9 +339,10 @@ extension ReaderViewModel {
             }
         }
         let neededFiles = candidates.filter { originalFiles[Int($0)] == nil }
-        let decodeTargets = ReaderAiPrefetchPlanner.prefetchIndexes(
+        let decodeTargets = ReaderAiPrefetchPlanner.directionalPreloadIndexes(
             visible: visible,
             pageIndex: pageIndex,
+            direction: lastNavigationDir,
             viewMode: viewMode,
             spread: spread,
             totalPages: total,

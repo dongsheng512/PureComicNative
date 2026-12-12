@@ -1,4 +1,6 @@
+import AppKit
 import DaemonClient
+import DesignSystem
 import Foundation
 import Library
 import Testing
@@ -156,5 +158,42 @@ struct ShelfModelTests {
         )
         #expect(noop.updated == ["a", "b", "c"])
         #expect(noop.steps.isEmpty)
+    }
+
+    @Test("CoverDiskCache stores, loads, and prunes beyond maxEntries")
+    func coverDiskCacheRoundTripAndPrune() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-cover-disk-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cache = CoverDiskCache(directoryURL: dir, maxEntries: 2)
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 16,
+            pixelsHigh: 24,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        let cg = rep.cgImage!
+
+        cache.store(cg, forKey: "k1")
+        #expect(cache.loadCGImage(forKey: "k1", maxPixelSize: 64) != nil)
+
+        cache.store(cg, forKey: "k2")
+        cache.store(cg, forKey: "k3")
+        let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
+        #expect(files.count <= 2)
+    }
+
+    @Test("L10n resolves zh-Hans and en strings from Bundle.module")
+    func localizationResolution() {
+        #expect(L10n.tr("tab.library", language: .zhHans) == "书库")
+        #expect(L10n.tr("tab.library", language: .en) == "Library")
+        #expect(L10n.tr("reader.mode.webtoon", language: .en) == "Webtoon")
     }
 }

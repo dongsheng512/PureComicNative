@@ -107,7 +107,8 @@ extension ReaderViewModel {
         let opts = currentEnhanceOptions()
         let sig = currentAiSignature(opts)
 
-        let prefetch = ReaderAiPrefetchPlanner.prefetchIndexes(
+        let isRapid = ReaderAiPrefetchPlanner.isRapidFlip(since: lastPageTurnAt)
+        let prefetch = isRapid ? [] : ReaderAiPrefetchPlanner.prefetchIndexes(
             visible: vis,
             pageIndex: pageIndex,
             viewMode: viewMode,
@@ -151,6 +152,11 @@ extension ReaderViewModel {
                 }
             }
             guard !Task.isCancelled, self.aiGeneration == gen, self.aiEnhanceOn else { return }
+
+            if isRapid {
+                try? await Task.sleep(for: .milliseconds(180))
+                guard !Task.isCancelled, self.aiGeneration == gen, self.aiEnhanceOn else { return }
+            }
 
             if !missingLookup.isEmpty {
                 if let cached = try? await self.client.lookupReaderEnhancePages(
@@ -313,6 +319,57 @@ public enum ReaderAiPrefetchPlanner {
         )
         let visSet = Set(visible)
         return nextSpread.filter { !visSet.contains($0) }
+    }
+
+    public static func directionalPreloadIndexes(
+        visible: [Int],
+        pageIndex: Int,
+        direction: Int,
+        viewMode: ReaderViewMode,
+        spread: SpreadMode,
+        totalPages: Int,
+        coverOffset: Bool
+    ) -> [Int] {
+        if direction >= 0 {
+            return prefetchIndexes(
+                visible: visible,
+                pageIndex: pageIndex,
+                viewMode: viewMode,
+                spread: spread,
+                totalPages: totalPages,
+                coverOffset: coverOffset
+            )
+        }
+        guard totalPages > 0, let first = visible.first else { return [] }
+        if viewMode == .webtoon {
+            return first - 1 >= 0 ? [first - 1] : []
+        }
+        let prevStart = ReaderNavigation.stepIndex(
+            index: pageIndex,
+            dir: -1,
+            spread: spread,
+            total: totalPages,
+            coverOffset: coverOffset
+        )
+        guard prevStart != pageIndex, prevStart < first else { return [] }
+        let prevSpread = ReaderNavigation.visiblePageIndexes(
+            index: prevStart,
+            spread: spread,
+            total: totalPages,
+            coverOffset: coverOffset
+        )
+        let visSet = Set(visible)
+        return prevSpread.filter { !visSet.contains($0) }
+    }
+
+    public static func isRapidFlip(
+        since previous: Date?,
+        now: Date = Date(),
+        threshold: TimeInterval = 0.35
+    ) -> Bool {
+        guard let previous else { return false }
+        let delta = now.timeIntervalSince(previous)
+        return delta >= 0 && delta < threshold
     }
 
     public static func shouldCancelInFlight(

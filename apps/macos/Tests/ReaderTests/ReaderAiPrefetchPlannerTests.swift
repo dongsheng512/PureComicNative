@@ -91,4 +91,34 @@ struct ReaderAiPrefetchPlannerTests {
             inFlightSignature: sig
         ))
     }
+
+    @Test("Directional preload predicts backward spread and detects rapid page flips")
+    func directionalPreloadAndRapidFlip() {
+        let backDouble = ReaderAiPrefetchPlanner.directionalPreloadIndexes(
+            visible: [3, 4],
+            pageIndex: 3,
+            direction: -1,
+            viewMode: .page,
+            spread: .double,
+            totalPages: 6,
+            coverOffset: true
+        )
+        #expect(backDouble == [1, 2])
+
+        let backAtStart = ReaderAiPrefetchPlanner.directionalPreloadIndexes(
+            visible: [0],
+            pageIndex: 0,
+            direction: -1,
+            viewMode: .page,
+            spread: .single,
+            totalPages: 6,
+            coverOffset: false
+        )
+        #expect(backAtStart.isEmpty)
+
+        let now = Date()
+        #expect(ReaderAiPrefetchPlanner.isRapidFlip(since: nil, now: now) == false)
+        #expect(ReaderAiPrefetchPlanner.isRapidFlip(since: now.addingTimeInterval(-0.15), now: now) == true)
+        #expect(ReaderAiPrefetchPlanner.isRapidFlip(since: now.addingTimeInterval(-0.5), now: now) == false)
+    }
 }

@@ -85,6 +85,8 @@ public final class ReaderViewModel {
     var decodedOriginalMaxPx: [Int: CGFloat] = [:]
     var decodedEnhancedMaxPx: [Int: CGFloat] = [:]
     var touchTask: Task<Void, Never>?
+    var lastNavigationDir: Int = 1
+    var lastPageTurnAt: Date?
     var preloadTask: Task<Void, Never>?
     var aiSyncTask: Task<Void, Never>?
     var edgeToastTask: Task<Void, Never>?
@@ -340,6 +342,10 @@ public final class ReaderViewModel {
             return
         }
         guard aligned != pageIndex || visibleImages.isEmpty else { return }
+        if aligned != pageIndex {
+            lastNavigationDir = aligned < pageIndex ? -1 : 1
+            lastPageTurnAt = Date()
+        }
         pageIndex = aligned
         zoomScale = 1.0
         saveCurrentPref()
@@ -348,6 +354,7 @@ public final class ReaderViewModel {
     }
 
     public func step(_ dir: Int) {
+        lastNavigationDir = dir < 0 ? -1 : 1
         let activeSpread: SpreadMode = viewMode == .webtoon ? .single : spread
         let next = ReaderNavigation.stepIndex(
             index: pageIndex,

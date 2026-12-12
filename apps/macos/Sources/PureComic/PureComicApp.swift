@@ -191,6 +191,12 @@ private struct NativeSettingsView: View {
                     }
                 }
                 .pickerStyle(.segmented)
+
+                Picker(L10n.tr("settings.language", language: coordinator.language, fallback: "界面语言"), selection: $coordinator.language) {
+                    ForEach(AppLanguage.allCases) { lang in
+                        Text(lang.label).tag(lang)
+                    }
+                }
             }
 
             Section("阅读器") {

@@ -1,0 +1,11 @@
+"tab.library" = "书库";
+"tab.enhance" = "增强";
+"library.filter.all" = "全部漫画";
+"reader.mode.single" = "单页";
+"reader.mode.double" = "双页";
+"reader.mode.webtoon" = "竖读";
+"settings.language" = "界面语言";
+"settings.language.system" = "跟随系统";
+"settings.language.zhHans" = "简体中文";
+"settings.language.en" = "English";
+"queue.pending" = "排队中";

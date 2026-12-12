@@ -101,7 +101,7 @@ public struct JobQueuePopoverView: View {
                     .lineLimit(1)
                 Spacer()
                 StatusPill(
-                    text: EnhanceFormatters.jobStateLabel(job.stage ?? job.state),
+                    text: EnhanceFormatters.jobBadgeText(for: job, in: vm.jobs),
                     tint: stateColor(job.state)
                 )
             }

@@ -48,6 +48,11 @@ cp "$SWIFT_BIN_DIR/PureComic" "$MACOS_DIR/PureComic"
 xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$MACOS_DIR/PureComic" "$MACOS_DIR/PureComic"
 cp "$ROOT/target/release/purecomic-daemon" "$MACOS_DIR/purecomic-daemon"
 chmod +x "$MACOS_DIR/PureComic" "$MACOS_DIR/purecomic-daemon"
+for bundle in "$SWIFT_BIN_DIR"/*.bundle; do
+  if [[ -d "$bundle" ]]; then
+    cp -R "$bundle" "$RES_DIR/"
+  fi
+done
 
 if [[ -f "$ROOT/apps/macos/Resources/AppIcon.icns" ]]; then
   cp "$ROOT/apps/macos/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
