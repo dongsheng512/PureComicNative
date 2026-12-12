@@ -7,7 +7,7 @@ import Observation
 @MainActor
 @Observable
 public final class ReaderViewModel {
-    public let client: DaemonClient
+    public let client: any ReaderDaemonServing
     public var onBackToLibrary: (() async -> Void)?
 
     public var sourcePath: String = ""
@@ -95,7 +95,7 @@ public final class ReaderViewModel {
     var inFlightAiSignature: String = ""
     var needsAiResyncAfterInFlight = false
 
-    public init(client: DaemonClient) {
+    public init(client: any ReaderDaemonServing) {
         self.client = client
         self.bgPreset = ReaderPrefsStore.loadBg()
         self.displayStyle = ReaderPrefsStore.loadDisplayStyle()

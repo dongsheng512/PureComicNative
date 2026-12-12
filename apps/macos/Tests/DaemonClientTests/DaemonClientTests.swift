@@ -134,4 +134,34 @@ struct DaemonClientTests {
             #expect(error == .protocolVersionMismatch(expected: 1, actual: 2))
         }
     }
+
+    @Test("DaemonClient stop completes under 400ms with zero orphan process")
+    func cleanStopCompletesUnder400msWithZeroOrphan() async throws {
+        guard let binPath = ProcessInfo.processInfo.environment["PURECOMIC_DAEMON_BIN"],
+              !binPath.isEmpty else {
+            return
+        }
+
+        let tempWork = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-swift-stop-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempWork, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempWork) }
+
+        let client = DaemonClient(
+            binaryURL: URL(fileURLWithPath: binPath),
+            workRoot: tempWork
+        )
+        try await client.start()
+        let ping = try await client.ping()
+
+        let clock = ContinuousClock()
+        let elapsed = await clock.measure {
+            await client.stop()
+        }
+        #expect(elapsed < .milliseconds(400), "stop took \(elapsed)")
+
+        try await Task.sleep(for: .milliseconds(50))
+        let aliveCheck = Darwin.kill(ping.pid, 0)
+        #expect(aliveCheck != 0)
+    }
 }

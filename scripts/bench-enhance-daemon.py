@@ -12,11 +12,14 @@ import argparse
 import json
 import math
 import os
+import re
 import shutil
+import struct
 import subprocess
 import tempfile
 import time
 import zipfile
+import zlib
 
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 DEFAULT_DAEMON = os.path.join(REPO_ROOT, "target/debug/purecomic-daemon")
@@ -74,6 +77,39 @@ class RpcClient:
             self.proc.kill()
 
 
+def sample_phys_footprint_mb(pid: int) -> float | None:
+    try:
+        out = subprocess.check_output(["vmmap", "--summary", str(pid)], text=True, stderr=subprocess.DEVNULL)
+    except Exception:
+        return None
+    m = re.search(r"Physical footprint:\s+([0-9.]+)([KMG])", out)
+    if not m:
+        return None
+    val = float(m.group(1))
+    unit = m.group(2)
+    if unit == "K":
+        return round(val / 1024.0, 2)
+    if unit == "G":
+        return round(val * 1024.0, 2)
+    return round(val, 2)
+
+
+def write_synthetic_png(path: str, width: int = 128, height: int = 192) -> None:
+    def chunk(tag: bytes, data: bytes) -> bytes:
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    ihdr = struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0)
+    raw = bytearray()
+    for y in range(height):
+        raw.append(0)
+        for x in range(width):
+            v = 240 if ((x // 16 + y // 16) % 2 == 0) else 32
+            raw.extend((v, v, v))
+    idat = zlib.compress(bytes(raw), level=1)
+    with open(path, "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", idat) + chunk(b"IEND", b""))
+
+
 def compute_psnr(path_a: str, path_b: str) -> float | None:
     try:
         import numpy as np
@@ -95,6 +131,10 @@ def main() -> int:
     ap.add_argument("--cbz", help="Existing comic archive to benchmark (uses page 0 and optional page 1)")
     ap.add_argument("--webp", help="WebP image to pack as page 0 in a temp CBZ")
     ap.add_argument("--jpg", help="JPG/PNG image to pack as page 1 in a temp CBZ")
+    ap.add_argument("--synthetic-page", action="store_true", help="Generate a synthetic PNG page in a temp CBZ")
+    ap.add_argument("--check-memory-thresholds", action="store_true", help="Fail with exit 2 if daemon memory exceeds thresholds")
+    ap.add_argument("--max-idle-mb", type=float, default=10.0)
+    ap.add_argument("--max-post-unload-mb", type=float, default=160.0)
     ap.add_argument(
         "--engines",
         nargs="+",
@@ -109,8 +149,8 @@ def main() -> int:
 
     if not os.path.isfile(args.daemon):
         raise SystemExit(f"daemon binary not found: {args.daemon}")
-    if not args.cbz and not (args.webp or args.jpg):
-        raise SystemExit("Provide either --cbz or at least one of --webp / --jpg")
+    if not args.cbz and not (args.webp or args.jpg or args.synthetic_page):
+        raise SystemExit("Provide --cbz, --synthetic-page, or at least one of --webp / --jpg")
 
     work_root = tempfile.mkdtemp(prefix=f"purecomic_bench_{args.tag}_")
     out_save_dir = args.out_dir or os.path.join(work_root, f"out_{args.tag}")
@@ -133,14 +173,24 @@ def main() -> int:
                     ext = os.path.splitext(args.jpg)[1] or ".jpg"
                     zf.write(args.jpg, f"{idx:04d}{ext}")
                     pages.append((idx, "jpg"))
+                    idx += 1
+                if args.synthetic_page and not pages:
+                    syn_png = os.path.join(work_root, "synthetic.png")
+                    write_synthetic_png(syn_png)
+                    zf.write(syn_png, f"{idx:04d}.png")
+                    pages.append((idx, "synthetic"))
 
         client = RpcClient(args.daemon, work_root, args.resources_dir, args.compute)
+        client.call("system.ping", {})
+        memory_mb: dict[str, float | None] = {
+            "idle": sample_phys_footprint_mb(client.proc.pid)
+        }
         results_ms: dict[str, object] = {}
         psnr_db: dict[str, float] = {}
 
         for eng in args.engines:
             scale, noise = ENGINE_SPECS[eng]
-            opts = {"engine": eng, "scale": scale, "noise": noise, "tta": False}
+            opts = {"engine": eng, "scale": scale, "noiseLevel": noise, "tta": False}
             try:
                 t_pre0 = time.perf_counter()
                 client.call("reader.preheat_engine", {"options": opts})
@@ -166,11 +216,34 @@ def main() -> int:
             except Exception as exc:
                 results_ms[f"{eng}/error"] = str(exc)
 
+        memory_mb["post_enhance"] = sample_phys_footprint_mb(client.proc.pid)
+        client.call("reader.unload_models", {})
+        time.sleep(0.3)
+        memory_mb["post_unload"] = sample_phys_footprint_mb(client.proc.pid)
+
         client.close()
-        out = {"tag": args.tag, "compute": args.compute, "results_ms": results_ms}
+        out = {
+            "tag": args.tag,
+            "compute": args.compute,
+            "results_ms": results_ms,
+            "memory_mb": memory_mb,
+        }
         if psnr_db:
             out["psnr_db"] = psnr_db
         print(json.dumps(out, indent=2, ensure_ascii=False))
+
+        if args.check_memory_thresholds:
+            idle_mb = memory_mb.get("idle")
+            unload_mb = memory_mb.get("post_unload")
+            if idle_mb is None or unload_mb is None:
+                print("ERROR: failed to sample daemon physical footprint via vmmap", flush=True)
+                return 2
+            if idle_mb > args.max_idle_mb:
+                print(f"ERROR: idle footprint {idle_mb} MB > {args.max_idle_mb} MB", flush=True)
+                return 2
+            if unload_mb > args.max_post_unload_mb:
+                print(f"ERROR: post-unload footprint {unload_mb} MB > {args.max_post_unload_mb} MB", flush=True)
+                return 2
         return 0
     finally:
         if not args.out_dir:

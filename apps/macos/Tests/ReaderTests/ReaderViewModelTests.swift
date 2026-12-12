@@ -1,0 +1,238 @@
+import AppKit
+@testable import DaemonClient
+import Foundation
+import Reader
+import Testing
+
+private actor FakeReaderDaemon: ReaderDaemonServing {
+    let tempDir: URL
+    let pageCount: Int
+    var prepareCalls: [[UInt32]] = []
+    var lookupCalls: [[UInt32]] = []
+    var enhanceCalls: [[UInt32]] = []
+    var cancelCount = 0
+    var unloadCount = 0
+    var touchCalls: [(String, UInt32?)] = []
+
+    init(pageCount: Int = 10) throws {
+        self.pageCount = pageCount
+        self.tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-reader-vm-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        for i in 0..<pageCount {
+            try Self.writeTinyPng(to: tempDir.appendingPathComponent(String(format: "orig_%04d.png", i)))
+            try Self.writeTinyPng(to: tempDir.appendingPathComponent(String(format: "enh_%04d.png", i)))
+        }
+    }
+
+    deinit {
+        try? FileManager.default.removeItem(at: tempDir)
+    }
+
+    private static func writeTinyPng(to url: URL) throws {
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: 32,
+            pixelsHigh: 48,
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        )!
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: 32, height: 48).fill()
+        NSGraphicsContext.restoreGraphicsState()
+        let data = rep.representation(using: .png, properties: [:])!
+        try data.write(to: url)
+    }
+
+    func listEngines() async throws -> [EngineInfo] {
+        [
+            EngineInfo(
+                id: "realcugan-coreml",
+                label: "Real-CUGAN Core ML",
+                available: true,
+                detail: "test",
+                scales: [2],
+                models: [EngineModelInfo(id: "up2x-conservative", label: "保守")]
+            )
+        ]
+    }
+
+    func touchLibrary(path: String, page: UInt32?) async throws {
+        touchCalls.append((path, page))
+    }
+
+    func getReaderState(source: String?, jobId: String?) async throws -> ReaderState {
+        let pages = (0..<pageCount).map { idx in
+            ReaderPageMeta(index: UInt32(idx), name: String(format: "%03d.png", idx + 1), status: "pending", kind: "original")
+        }
+        return ReaderState(
+            jobId: jobId,
+            source: source ?? "/tmp/fake.cbz",
+            title: "Fake Book",
+            pageCount: UInt32(pageCount),
+            jobState: nil,
+            pagesDone: 0,
+            pages: pages
+        )
+    }
+
+    func prepareReaderPages(
+        source: String?,
+        jobId: String?,
+        pageIndexes: [UInt32],
+        preferOriginal: Bool
+    ) async throws -> [ReaderPageFile] {
+        prepareCalls.append(pageIndexes)
+        return pageIndexes.map { idx in
+            ReaderPageFile(
+                index: idx,
+                name: String(format: "%03d.png", idx + 1),
+                kind: "original",
+                path: tempDir.appendingPathComponent(String(format: "orig_%04d.png", idx)).path
+            )
+        }
+    }
+
+    func enhanceReaderPages(
+        source: String?,
+        jobId: String?,
+        pageIndexes: [UInt32],
+        options: EnhanceOptionsDto?
+    ) async throws -> [ReaderPageFile] {
+        enhanceCalls.append(pageIndexes)
+        return pageIndexes.map { idx in
+            ReaderPageFile(
+                index: idx,
+                name: String(format: "%03d.png", idx + 1),
+                kind: "enhanced",
+                path: tempDir.appendingPathComponent(String(format: "enh_%04d.png", idx)).path
+            )
+        }
+    }
+
+    func lookupReaderEnhancePages(
+        source: String?,
+        jobId: String?,
+        pageIndexes: [UInt32],
+        options: EnhanceOptionsDto?
+    ) async throws -> [ReaderPageFile] {
+        lookupCalls.append(pageIndexes)
+        return []
+    }
+
+    func cancelReaderEnhance() async throws {
+        cancelCount += 1
+    }
+
+    func preheatReaderEngine(options: EnhanceOptionsDto?) async throws {}
+
+    func unloadReaderModels() async throws {
+        unloadCount += 1
+    }
+
+    func readerEnhanceCacheStats() async throws -> EnhanceCacheStats {
+        EnhanceCacheStats(bytes: 1024, files: 2, maxBytes: 1024 * 1024, maxFiles: 400)
+    }
+
+    func clearReaderEnhanceCache() async throws -> EnhanceCacheClearResult {
+        EnhanceCacheClearResult(removed: 2, bytesFreed: 1024)
+    }
+}
+
+@Suite("ReaderViewModel Tests")
+@MainActor
+struct ReaderViewModelTests {
+    @Test("Page navigation evicts distant originalImages outside radius 1")
+    func pageNavigationEvictsDistantImages() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 10)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        let uniqueSource = "/tmp/fake-evict-\(UUID().uuidString).cbz"
+
+        await vm.open(entry: nil, sourcePath: uniqueSource, title: "Evict Book", jobId: nil)
+        #expect(vm.originalImages[0] != nil)
+
+        vm.goToPage(5)
+        try await Task.sleep(for: .milliseconds(200))
+
+        #expect(vm.originalImages[5] != nil)
+        #expect(vm.originalImages[0] == nil)
+    }
+
+    @Test("AI enhance sync populates enhancedImages and cancel resets state")
+    func aiEnhanceAndCancel() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 6)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        let uniqueSource = "/tmp/fake-ai-\(UUID().uuidString).cbz"
+
+        await vm.open(entry: nil, sourcePath: uniqueSource, title: "AI Book", jobId: nil)
+        vm.toggleAiQuick()
+        try await Task.sleep(for: .milliseconds(250))
+
+        #expect(vm.aiEnhanceOn == true)
+        #expect(vm.enhancedImages[0] != nil)
+        #expect(await !fake.enhanceCalls.isEmpty)
+
+        await vm.cancelEnhance()
+        #expect(vm.isEnhancing == false)
+        #expect(await fake.cancelCount >= 1)
+    }
+
+    @Test("closeReader clears caches, unloads models, and invokes onBackToLibrary")
+    func closeReaderHygiene() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 4)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        let uniqueSource = "/tmp/fake-close-\(UUID().uuidString).cbz"
+        var backCalled = false
+        vm.onBackToLibrary = {
+            backCalled = true
+        }
+
+        await vm.open(entry: nil, sourcePath: uniqueSource, title: "Close Book", jobId: nil)
+        #expect(!vm.originalImages.isEmpty)
+
+        await vm.closeReader()
+
+        #expect(vm.originalFiles.isEmpty)
+        #expect(vm.originalImages.isEmpty)
+        #expect(vm.enhancedFiles.isEmpty)
+        #expect(vm.enhancedImages.isEmpty)
+        #expect(vm.instantPreviewImages.isEmpty)
+        #expect(vm.thumbnailImages.isEmpty)
+        #expect(vm.lastValidPageImages.isEmpty)
+        #expect(await fake.unloadCount == 1)
+        #expect(backCalled == true)
+    }
+
+    @Test("ReaderBgId HUD foreground maintains >= 7:1 WCAG contrast on dark and light surfaces")
+    func readerBgHudContrastInvariant() {
+        func relativeLuminance(_ color: NSColor) -> Double {
+            let srgb = color.usingColorSpace(.sRGB)!
+            func lin(_ c: CGFloat) -> Double {
+                let v = Double(c)
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(srgb.redComponent) + 0.7152 * lin(srgb.greenComponent) + 0.0722 * lin(srgb.blueComponent)
+        }
+
+        for preset in ReaderBgId.allCases {
+            let fg = NSColor(preset.hudForeground)
+            let bg = preset.onDark
+                ? NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 1.0)
+                : NSColor(srgbRed: 0.94, green: 0.94, blue: 0.96, alpha: 1.0)
+            let l1 = relativeLuminance(fg)
+            let l2 = relativeLuminance(bg)
+            let ratio = (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+            #expect(ratio >= 7.0, "Low contrast (\(ratio)) for preset \(preset.rawValue)")
+        }
+    }
+}
