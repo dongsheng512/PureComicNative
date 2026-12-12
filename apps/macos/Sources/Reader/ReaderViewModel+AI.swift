@@ -1,0 +1,333 @@
+import AppKit
+import DaemonClient
+import DesignSystem
+import Foundation
+
+extension ReaderViewModel {
+    public func currentEnhanceOptions() -> EnhanceOptionsDto {
+        let profile = selectedProfile
+        return EnhanceOptionsDto(
+            preset: "balanced",
+            scale: profile.defaultScale,
+            noiseLevel: profile.clampedNoise(Int8(enhanceNoise)),
+            engine: profile.id
+        )
+    }
+
+    public func toggleAiQuick() {
+        aiEnhanceOn.toggle()
+        if aiEnhanceOn {
+            showEdgeToast("已开启 AI 增强 · \(selectedProfile.displayName)")
+        } else {
+            showEdgeToast("已关闭 AI 增强")
+        }
+    }
+
+    public func applyAiConfig(engineId: String, noise: Int, enableIfOff: Bool) {
+        let normalized = EngineCatalog.normalizeEngineId(engineId)
+        let profile = EngineCatalog.profile(id: normalized, in: engines)
+        let targetNoise = Int(profile.clampedNoise(Int8(noise)) ?? Int8(noise))
+
+        let engineChanged = (selectedEngineId != normalized)
+        let noiseChanged = profile.supportsNoise && (enhanceNoise != targetNoise)
+
+        if engineChanged {
+            selectedEngineId = normalized
+        }
+        if noiseChanged {
+            enhanceNoise = targetNoise
+        }
+        if enableIfOff && !aiEnhanceOn {
+            aiEnhanceOn = true
+        } else if (engineChanged || noiseChanged) && aiEnhanceOn {
+            scheduleAiSync()
+        }
+    }
+
+
+    public func loadEngines() async {
+        guard let list = try? await client.listEngines() else { return }
+        engines = list
+        let profiles = engineProfiles
+        let normalized = EngineCatalog.normalizeEngineId(selectedEngineId)
+        if let match = profiles.first(where: { $0.id == normalized && $0.available }) {
+            selectedEngineId = match.id
+        } else if let firstReady = profiles.first(where: { $0.available }) {
+            selectedEngineId = firstReady.id
+        }
+    }
+
+
+    // MARK: - Core ML Reader AI Pipeline
+
+    func handleAiToggleChanged() {
+        guard !sourcePath.isEmpty else { return }
+        if aiEnhanceOn {
+            Task { [weak self] in
+                guard let self else { return }
+                try? await self.client.preheatReaderEngine(options: self.currentEnhanceOptions())
+            }
+            generateInstantPreviews(for: visibleIndexes)
+            scheduleAiSync()
+        } else {
+            aiSyncTask?.cancel()
+            aiSyncTask = nil
+            inFlightAiPages.removeAll()
+            inFlightAiSignature = ""
+            needsAiResyncAfterInFlight = false
+            aiGeneration &+= 1
+            isEnhancing = false
+            enhanceMessage = nil
+            Task { try? await client.cancelReaderEnhance() }
+        }
+    }
+
+    func handleAiSettingsChanged() {
+        enhancedFiles.removeAll()
+        enhancedImages.removeAll()
+        instantPreviewImages.removeAll()
+        decodedEnhancedMaxPx.removeAll()
+        inFlightAiPages.removeAll()
+        inFlightAiSignature = ""
+        needsAiResyncAfterInFlight = false
+        guard aiEnhanceOn, !sourcePath.isEmpty else { return }
+        scheduleAiSync()
+    }
+
+    func currentAiSignature(_ opts: EnhanceOptionsDto) -> String {
+        "\(sourcePath)|\(opts.engine ?? "")|\(opts.scale ?? 0)|\(opts.noiseLevel ?? 0)|\(opts.tta ?? false)"
+    }
+
+    public func scheduleAiSync() {
+        guard aiEnhanceOn, !sourcePath.isEmpty else { return }
+        let vis = visibleIndexes
+        let total = totalPages
+        let src = sourcePath
+        let jid = jobId
+        let opts = currentEnhanceOptions()
+        let sig = currentAiSignature(opts)
+
+        let prefetch = ReaderAiPrefetchPlanner.prefetchIndexes(
+            visible: vis,
+            pageIndex: pageIndex,
+            viewMode: viewMode,
+            spread: spread,
+            totalPages: total,
+            coverOffset: coverOffset
+        )
+        let targetIndexes = vis + prefetch
+        let uncachedVisNow = vis.filter { enhancedFiles[$0] == nil }
+
+        // If the backend is already enhancing the exact page(s) the user just turned to,
+        // do NOT cancel and restart — let the in-flight inference finish and re-sync after.
+        if !inFlightAiPages.isEmpty,
+           !ReaderAiPrefetchPlanner.shouldCancelInFlight(
+               uncachedVisible: uncachedVisNow,
+               inFlightPages: inFlightAiPages,
+               currentSignature: sig,
+               inFlightSignature: inFlightAiSignature
+           ) {
+            needsAiResyncAfterInFlight = true
+            return
+        }
+
+        aiSyncTask?.cancel()
+        aiGeneration &+= 1
+        let gen = aiGeneration
+        needsAiResyncAfterInFlight = false
+        let missingLookup = targetIndexes.filter { enhancedFiles[$0] == nil }.map { UInt32($0) }
+
+        aiSyncTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if self.aiGeneration == gen {
+                    self.inFlightAiPages.removeAll()
+                    self.inFlightAiSignature = ""
+                    self.isEnhancing = false
+                    if self.needsAiResyncAfterInFlight {
+                        self.needsAiResyncAfterInFlight = false
+                        self.scheduleAiSync()
+                    }
+                }
+            }
+            guard !Task.isCancelled, self.aiGeneration == gen, self.aiEnhanceOn else { return }
+
+            if !missingLookup.isEmpty {
+                if let cached = try? await self.client.lookupReaderEnhancePages(
+                    source: src,
+                    jobId: jid,
+                    pageIndexes: missingLookup,
+                    options: opts
+                ) {
+                    guard !Task.isCancelled, self.aiGeneration == gen else { return }
+                    for file in cached {
+                        self.enhancedFiles[Int(file.index)] = file
+                    }
+                    await self.decodeEnhancedPages(cached.map { Int($0.index) })
+                }
+            }
+
+            let uncachedVisible = vis.filter { self.enhancedFiles[$0] == nil }.map { UInt32($0) }
+            let uncachedNext = prefetch.filter { self.enhancedFiles[$0] == nil }.map { UInt32($0) }
+
+            let toEnhance = uncachedVisible + uncachedNext
+            guard !toEnhance.isEmpty else {
+                self.isEnhancing = false
+                self.enhanceMessage = "当前页已增强"
+                return
+            }
+
+            if ReaderAiPrefetchPlanner.shouldCancelInFlight(
+                uncachedVisible: uncachedVisible.map(Int.init),
+                inFlightPages: self.inFlightAiPages,
+                currentSignature: sig,
+                inFlightSignature: self.inFlightAiSignature
+            ) {
+                try? await self.client.cancelReaderEnhance()
+                guard !Task.isCancelled, self.aiGeneration == gen, self.aiEnhanceOn else { return }
+            }
+
+            self.isEnhancing = true
+            self.generateInstantPreviews(for: vis)
+            self.enhanceMessage = self.isShowingInstantPreviewForVisible
+                ? "实时超清预览 · AI 精修中..."
+                : "正在增强 \(toEnhance.count) 页..."
+            do {
+                // Enhance visible pages one-by-one when >1 so the first page appears immediately;
+                // prefetch remains batched to overlap Decode || CoreML || Encode.
+                if !uncachedVisible.isEmpty {
+                    self.inFlightAiSignature = sig
+                    self.inFlightAiPages = Set(uncachedVisible.map(Int.init))
+                    if uncachedVisible.count == 1 {
+                        let res = try await self.client.enhanceReaderPages(
+                            source: src,
+                            jobId: jid,
+                            pageIndexes: uncachedVisible,
+                            options: opts
+                        )
+                        guard !Task.isCancelled, self.aiGeneration == gen else { return }
+                        for file in res {
+                            self.enhancedFiles[Int(file.index)] = file
+                        }
+                        await self.decodeEnhancedPages(res.map { Int($0.index) })
+                    } else {
+                        for pageIdx in uncachedVisible {
+                            guard !Task.isCancelled, self.aiGeneration == gen else { return }
+                            let res = try await self.client.enhanceReaderPages(
+                                source: src,
+                                jobId: jid,
+                                pageIndexes: [pageIdx],
+                                options: opts
+                            )
+                            guard !Task.isCancelled, self.aiGeneration == gen else { return }
+                            for file in res {
+                                self.enhancedFiles[Int(file.index)] = file
+                            }
+                            await self.decodeEnhancedPages(res.map { Int($0.index) })
+                        }
+                    }
+                }
+                if !uncachedNext.isEmpty && !Task.isCancelled && self.aiGeneration == gen {
+                    self.inFlightAiSignature = sig
+                    self.inFlightAiPages = Set(uncachedNext.map(Int.init))
+                    let res = try await self.client.enhanceReaderPages(
+                        source: src,
+                        jobId: jid,
+                        pageIndexes: uncachedNext,
+                        options: opts
+                    )
+                    guard !Task.isCancelled, self.aiGeneration == gen else { return }
+                    for file in res {
+                        self.enhancedFiles[Int(file.index)] = file
+                    }
+                    await self.decodeEnhancedPages(res.map { Int($0.index) })
+                }
+                self.enhanceMessage = "当前页已增强"
+            } catch {
+                if !Task.isCancelled && self.aiGeneration == gen {
+                    self.enhanceMessage = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func cancelEnhance() async {
+        aiSyncTask?.cancel()
+        aiGeneration &+= 1
+        isEnhancing = false
+        do {
+            try await client.cancelReaderEnhance()
+            enhanceMessage = "已取消增强"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func refreshEnhanceCacheStats() async {
+        enhanceCacheStats = try? await client.readerEnhanceCacheStats()
+    }
+
+    public func clearEnhanceCache() async {
+        do {
+            let res = try await client.clearReaderEnhanceCache()
+            enhancedFiles.removeAll()
+            enhancedImages.removeAll()
+            instantPreviewImages.removeAll()
+            decodedEnhancedMaxPx.removeAll()
+            await refreshEnhanceCacheStats()
+            let fmt = ByteCountFormatter.string(fromByteCount: Int64(res.bytesFreed), countStyle: .file)
+            enhanceMessage = "已清理 \(res.removed) 项 (\(fmt))"
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+}
+
+public enum ReaderAiPrefetchPlanner {
+    public static func prefetchIndexes(
+        visible: [Int],
+        pageIndex: Int,
+        viewMode: ReaderViewMode,
+        spread: SpreadMode,
+        totalPages: Int,
+        coverOffset: Bool
+    ) -> [Int] {
+        guard totalPages > 0, let last = visible.last else { return [] }
+        if viewMode == .webtoon {
+            return last + 1 < totalPages ? [last + 1] : []
+        }
+        let nextStart = ReaderNavigation.stepIndex(
+            index: pageIndex,
+            dir: 1,
+            spread: spread,
+            total: totalPages,
+            coverOffset: coverOffset
+        )
+        guard nextStart != pageIndex, nextStart > last else { return [] }
+        let nextSpread = ReaderNavigation.visiblePageIndexes(
+            index: nextStart,
+            spread: spread,
+            total: totalPages,
+            coverOffset: coverOffset
+        )
+        let visSet = Set(visible)
+        return nextSpread.filter { !visSet.contains($0) }
+    }
+
+    public static func shouldCancelInFlight(
+        uncachedVisible: [Int],
+        inFlightPages: Set<Int>,
+        currentSignature: String,
+        inFlightSignature: String
+    ) -> Bool {
+        guard !inFlightPages.isEmpty else { return false }
+        if currentSignature != inFlightSignature {
+            return true
+        }
+        if uncachedVisible.isEmpty {
+            return false
+        }
+        return !Set(uncachedVisible).isSubset(of: inFlightPages)
+    }
+}

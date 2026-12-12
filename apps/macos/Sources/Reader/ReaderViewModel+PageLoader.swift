@@ -1,0 +1,376 @@
+import AppKit
+import DaemonClient
+import DesignSystem
+import Foundation
+
+extension ReaderViewModel {
+    public func clearThumbnails() {
+        thumbnailBatchTask?.cancel()
+        thumbnailBatchTask = nil
+        pendingThumbnailIndexes.removeAll()
+        thumbnailImages.removeAll()
+    }
+
+    // MARK: - Loading & Memory Hygiene
+
+    func loadVisibleAndPreload() async {
+        let visible = visibleIndexes
+        guard !visible.isEmpty else { return }
+
+        await ensurePagesLoaded(visible)
+        evictDistantImages(center: pageIndex, radius: 1)
+
+        if fitMode == .smart && viewMode == .page {
+            if let content = currentContentSize {
+                smartWindow.applySmartFit(window: hostWindow, content: content, center: false)
+            }
+        }
+
+        schedulePreloadAround(visible: visible)
+        if aiEnhanceOn {
+            scheduleAiSync()
+        }
+    }
+
+    func ensurePagesLoaded(_ indexes: [Int]) async {
+        let missing = indexes.filter { originalFiles[$0] == nil }.map { UInt32($0) }
+        if !missing.isEmpty {
+            do {
+                let files = try await client.prepareReaderPages(
+                    source: sourcePath,
+                    jobId: jobId,
+                    pageIndexes: missing,
+                    preferOriginal: false
+                )
+                for file in files {
+                    originalFiles[Int(file.index)] = file
+                }
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        await decodePages(indexes)
+    }
+
+    func decodePages(_ indexes: [Int]) async {
+        let maxPx = ReaderCanvasMath.targetDecodeMaxPixel(
+            viewportMaxPixel: viewportMaxPixel,
+            zoomScale: zoomScale,
+            isEnhanced: false
+        )
+        var work: [(Int, String, Bool)] = []
+        for idx in indexes {
+            guard let file = originalFiles[idx] else { continue }
+            let needsSize = (pixelSizes[idx] == nil)
+            if originalImages[idx] != nil {
+                let decodedAt = decodedOriginalMaxPx[idx] ?? 0
+                let naturalMax = pixelSizes[idx].map { max($0.width, $0.height) } ?? 0
+                if decodedAt >= maxPx - 120 || (naturalMax > 0 && naturalMax <= decodedAt) {
+                    if needsSize, let size = ImageIODecoder.readPixelSize(url: URL(fileURLWithPath: file.path)) {
+                        pixelSizes[idx] = size
+                    }
+                    continue
+                }
+            }
+            work.append((idx, file.path, needsSize))
+        }
+        if !work.isEmpty {
+            let maxConcurrent = 4
+            let results = await withTaskGroup(of: (Int, CGSize?, CGImage?).self) { group in
+                var iter = work.makeIterator()
+                for _ in 0..<min(maxConcurrent, work.count) {
+                    if let item = iter.next() {
+                        group.addTask(priority: .userInitiated) {
+                            let url = URL(fileURLWithPath: item.1)
+                            let size = item.2 ? ImageIODecoder.readPixelSize(url: url) : nil
+                            let cg = ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: maxPx)
+                            return (item.0, size, cg)
+                        }
+                    }
+                }
+                var collected: [(Int, CGSize?, CGImage?)] = []
+                while let done = await group.next() {
+                    collected.append(done)
+                    if let item = iter.next() {
+                        group.addTask(priority: .userInitiated) {
+                            let url = URL(fileURLWithPath: item.1)
+                            let size = item.2 ? ImageIODecoder.readPixelSize(url: url) : nil
+                            let cg = ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: maxPx)
+                            return (item.0, size, cg)
+                        }
+                    }
+                }
+                return collected
+            }
+            for (idx, size, cg) in results {
+                if let size, pixelSizes[idx] == nil {
+                    pixelSizes[idx] = size
+                }
+                if let cg {
+                    originalImages[idx] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    decodedOriginalMaxPx[idx] = maxPx
+                }
+            }
+        }
+        let vis = visibleImages
+        if !vis.isEmpty {
+            lastValidPageImages = vis
+        }
+        if aiEnhanceOn {
+            generateInstantPreviews(for: visibleIndexes)
+        }
+    }
+
+    func generateInstantPreviews(for indexes: [Int]) {
+        guard aiEnhanceOn, MetalInstantEnhancer.shared.isAvailable else { return }
+        let targets: [(Int, CGImage)] = indexes.compactMap { idx in
+            guard enhancedImages[idx] == nil,
+                  instantPreviewImages[idx] == nil,
+                  let orig = originalImages[idx],
+                  let cg = orig.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return nil
+            }
+            return (idx, cg)
+        }
+        guard !targets.isEmpty else { return }
+
+        Task { @MainActor [weak self] in
+            let enhanced = await withTaskGroup(of: (Int, CGImage?).self) { group in
+                for (idx, cg) in targets {
+                    group.addTask(priority: .userInitiated) {
+                        (idx, MetalInstantEnhancer.shared.enhance(cgImage: cg))
+                    }
+                }
+                var out: [(Int, CGImage?)] = []
+                for await pair in group {
+                    out.append(pair)
+                }
+                return out
+            }
+            guard let self, self.aiEnhanceOn else { return }
+            var updated = false
+            for (idx, cg) in enhanced {
+                if let cg, self.enhancedImages[idx] == nil {
+                    self.instantPreviewImages[idx] = NSImage(
+                        cgImage: cg,
+                        size: NSSize(width: cg.width, height: cg.height)
+                    )
+                    updated = true
+                }
+            }
+            if updated {
+                let vis = self.visibleImages
+                if !vis.isEmpty {
+                    self.lastValidPageImages = vis
+                }
+                if self.isEnhancing && self.isShowingInstantPreviewForVisible {
+                    self.enhanceMessage = "实时超清预览 · AI 精修中..."
+                }
+            }
+        }
+    }
+
+    func decodeEnhancedPages(_ indexes: [Int]) async {
+        let maxPx = ReaderCanvasMath.targetDecodeMaxPixel(
+            viewportMaxPixel: viewportMaxPixel,
+            zoomScale: zoomScale,
+            isEnhanced: true
+        )
+        var work: [(Int, String)] = []
+        for idx in indexes {
+            guard let file = enhancedFiles[idx] else { continue }
+            if enhancedImages[idx] != nil, (decodedEnhancedMaxPx[idx] ?? 0) >= maxPx - 120 {
+                continue
+            }
+            work.append((idx, file.path))
+        }
+        if !work.isEmpty {
+            let maxConcurrent = 4
+            let results = await withTaskGroup(of: (Int, CGImage?).self) { group in
+                var iter = work.makeIterator()
+                for _ in 0..<min(maxConcurrent, work.count) {
+                    if let item = iter.next() {
+                        group.addTask(priority: .userInitiated) {
+                            let cg = ImageIODecoder.decodeThumbnailCGImage(
+                                url: URL(fileURLWithPath: item.1),
+                                maxPixelSize: maxPx
+                            )
+                            return (item.0, cg)
+                        }
+                    }
+                }
+                var collected: [(Int, CGImage?)] = []
+                while let done = await group.next() {
+                    collected.append(done)
+                    if let item = iter.next() {
+                        group.addTask(priority: .userInitiated) {
+                            let cg = ImageIODecoder.decodeThumbnailCGImage(
+                                url: URL(fileURLWithPath: item.1),
+                                maxPixelSize: maxPx
+                            )
+                            return (item.0, cg)
+                        }
+                    }
+                }
+                return collected
+            }
+            for (idx, cg) in results {
+                if let cg {
+                    enhancedImages[idx] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    decodedEnhancedMaxPx[idx] = maxPx
+                    instantPreviewImages.removeValue(forKey: idx)
+                }
+            }
+        }
+        let vis = visibleImages
+        if !vis.isEmpty {
+            lastValidPageImages = vis
+        }
+    }
+
+    func evictDistantImages(center: Int, radius: Int) {
+        let visSet = Set(visibleIndexes)
+        originalImages = originalImages.filter { abs($0.key - center) <= radius }
+        enhancedImages = enhancedImages.filter { abs($0.key - center) <= radius }
+        instantPreviewImages = instantPreviewImages.filter { visSet.contains($0.key) }
+        decodedOriginalMaxPx = decodedOriginalMaxPx.filter { abs($0.key - center) <= radius }
+        decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { abs($0.key - center) <= radius }
+
+        // Avoid holding two 4K bitmaps for off-screen pages when AI enhanced bitmap is already cached
+        if aiEnhanceOn && !showOriginalComparison {
+            for idx in Array(originalImages.keys) where !visSet.contains(idx) && enhancedImages[idx] != nil {
+                originalImages.removeValue(forKey: idx)
+                decodedOriginalMaxPx.removeValue(forKey: idx)
+            }
+        }
+    }
+
+    // MARK: - Thumbnail Drawer Batch Loader
+
+    public func requestThumbnail(for index: Int) {
+        guard index >= 0, index < totalPages, thumbnailImages[index] == nil else { return }
+        pendingThumbnailIndexes.insert(index)
+        thumbnailBatchTask?.cancel()
+
+        let src = sourcePath
+        let jid = jobId
+        let center = pageIndex
+        thumbnailBatchTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(35))
+            guard !Task.isCancelled, let self, !self.pendingThumbnailIndexes.isEmpty else { return }
+            let batch = self.pendingThumbnailIndexes.sorted()
+            self.pendingThumbnailIndexes.removeAll()
+
+            let missingFiles = batch.filter { self.originalFiles[$0] == nil }.map { UInt32($0) }
+            if !missingFiles.isEmpty {
+                if let files = try? await self.client.prepareReaderPages(
+                    source: src,
+                    jobId: jid,
+                    pageIndexes: missingFiles,
+                    preferOriginal: false
+                ) {
+                    for f in files {
+                        self.originalFiles[Int(f.index)] = f
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+
+            let thumbWork: [(Int, String)] = batch.compactMap { idx in
+                guard self.thumbnailImages[idx] == nil, let file = self.originalFiles[idx] else { return nil }
+                return (idx, file.path)
+            }
+            if !thumbWork.isEmpty {
+                let maxConcurrent = 6
+                let decoded = await withTaskGroup(of: (Int, CGImage?).self) { group in
+                    var iter = thumbWork.makeIterator()
+                    for _ in 0..<min(maxConcurrent, thumbWork.count) {
+                        if let item = iter.next() {
+                            group.addTask(priority: .utility) {
+                                let cg = ImageIODecoder.decodeThumbnailCGImage(
+                                    url: URL(fileURLWithPath: item.1),
+                                    maxPixelSize: 280
+                                )
+                                return (item.0, cg)
+                            }
+                        }
+                    }
+                    var collected: [(Int, CGImage?)] = []
+                    while let done = await group.next() {
+                        collected.append(done)
+                        if let item = iter.next() {
+                            group.addTask(priority: .utility) {
+                                let cg = ImageIODecoder.decodeThumbnailCGImage(
+                                    url: URL(fileURLWithPath: item.1),
+                                    maxPixelSize: 280
+                                )
+                                return (item.0, cg)
+                            }
+                        }
+                    }
+                    return collected
+                }
+                for (idx, cg) in decoded {
+                    if let cg {
+                        self.thumbnailImages[idx] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+                    }
+                }
+            }
+
+            if self.thumbnailImages.count > 80 {
+                let keep = Set(self.thumbnailImages.keys.sorted { abs($0 - center) < abs($1 - center) }.prefix(60))
+                self.thumbnailImages = self.thumbnailImages.filter { keep.contains($0.key) }
+            }
+        }
+    }
+
+    func schedulePreloadAround(visible: [Int]) {
+        preloadTask?.cancel()
+        guard let lastVisible = visible.last, let firstVisible = visible.first else { return }
+        let total = totalPages
+        var candidates: [UInt32] = []
+        if firstVisible - 1 >= 0 {
+            candidates.append(UInt32(firstVisible - 1))
+        }
+        for offset in 1...4 {
+            let idx = lastVisible + offset
+            if idx < total {
+                candidates.append(UInt32(idx))
+            }
+        }
+        let neededFiles = candidates.filter { originalFiles[Int($0)] == nil }
+        let decodeTargets = ReaderAiPrefetchPlanner.prefetchIndexes(
+            visible: visible,
+            pageIndex: pageIndex,
+            viewMode: viewMode,
+            spread: spread,
+            totalPages: total,
+            coverOffset: coverOffset
+        )
+        let neighborDecode = decodeTargets.filter { originalImages[$0] == nil }
+        guard !neededFiles.isEmpty || !neighborDecode.isEmpty else { return }
+
+        let src = sourcePath
+        let jid = jobId
+        preloadTask = Task { [weak self] in
+            guard let self else { return }
+            if !neededFiles.isEmpty {
+                if let files = try? await self.client.prepareReaderPages(
+                    source: src,
+                    jobId: jid,
+                    pageIndexes: neededFiles,
+                    preferOriginal: false
+                ) {
+                    for f in files {
+                        self.originalFiles[Int(f.index)] = f
+                    }
+                }
+            }
+            guard !Task.isCancelled else { return }
+            let toDecode = decodeTargets.filter { self.originalImages[$0] == nil }
+            if !toDecode.isEmpty {
+                await self.decodePages(toDecode)
+            }
+        }
+    }
+}
