@@ -150,11 +150,27 @@ impl Drop for ProcessWatchdog {
     }
 }
 
+fn configure_process_group(cmd: &mut std::process::Command) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            cmd.pre_exec(|| {
+                if libc::setpgid(0, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
+    }
+}
+
 fn kill_pid(pid: u32) {
     #[cfg(unix)]
     if pid > 0 {
         unsafe {
-            libc::kill(pid as libc::pid_t, libc::SIGKILL);
+            let _ = libc::kill(-(pid as libc::pid_t), libc::SIGKILL);
+            let _ = libc::kill(pid as libc::pid_t, libc::SIGKILL);
         }
     }
 }
@@ -199,12 +215,14 @@ pub fn stream_command_stdout_to_file_with_limits(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    configure_process_group(&mut cmd);
 
     let mut child = cmd
         .spawn()
         .map_err(|e| AppError::internal(format!("启动外部解压进程失败 ({label}): {e}")))?;
 
-    let watchdog = ProcessWatchdog::spawn(child.id(), timeout, cancel);
+    let pid = child.id();
+    let watchdog = ProcessWatchdog::spawn(pid, timeout, cancel);
 
     let stderr_handle = child.stderr.take().map(|err| {
         std::thread::spawn(move || {
@@ -230,6 +248,7 @@ pub fn stream_command_stdout_to_file_with_limits(
             Ok(n) => n,
             Err(e) => {
                 drop(writer);
+                kill_pid(pid);
                 let _ = child.kill();
                 let _ = child.wait();
                 let reason = watchdog.finish();
@@ -251,6 +270,7 @@ pub fn stream_command_stdout_to_file_with_limits(
         written = written.saturating_add(n as u64);
         if written > max_bytes {
             drop(writer);
+            kill_pid(pid);
             let _ = child.kill();
             let _ = child.wait();
             let _ = watchdog.finish();
@@ -266,6 +286,7 @@ pub fn stream_command_stdout_to_file_with_limits(
 
         if let Err(e) = writer.write_all(&chunk[..n]) {
             drop(writer);
+            kill_pid(pid);
             let _ = child.kill();
             let _ = child.wait();
             let _ = watchdog.finish();
@@ -278,6 +299,7 @@ pub fn stream_command_stdout_to_file_with_limits(
     }
 
     if let Err(e) = writer.flush() {
+        kill_pid(pid);
         let _ = child.kill();
         let _ = child.wait();
         let _ = watchdog.finish();
@@ -350,6 +372,7 @@ pub fn run_command_with_output_limit(
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    configure_process_group(&mut cmd);
 
     let mut child = cmd
         .spawn()
