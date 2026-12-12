@@ -1,0 +1,20 @@
+{
+  "method": "engine.estimate_disk_usage",
+  "request": {
+    "path": "/tmp/sample.cbz",
+    "scale": 2,
+    "engine": "realcugan-coreml",
+    "imageFormat": "jpeg",
+    "outputDir": "/tmp/out",
+    "jpegQuality": 92,
+    "outputMaxSide": 3200
+  },
+  "response": {
+    "estimateBytes": 104857600,
+    "outputBytes": 52428800,
+    "freeBytes": 10737418240,
+    "ok": true,
+    "pageCount": 24,
+    "message": null
+  }
+}

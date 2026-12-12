@@ -114,4 +114,24 @@ struct DaemonClientTests {
 
         await client.stop()
     }
+
+    @Test("Protocol version mismatch rejects subsequent RPC calls")
+    func protocolVersionMismatchRejectsCalls() async throws {
+        let client = DaemonClient()
+        try await client.verifyProtocolVersion(DaemonProtocol.supportedVersion)
+
+        do {
+            try await client.verifyProtocolVersion(DaemonProtocol.supportedVersion + 1)
+            Issue.record("Expected protocolVersionMismatch error")
+        } catch let error as DaemonClientError {
+            #expect(error == .protocolVersionMismatch(expected: 1, actual: 2))
+        }
+
+        do {
+            _ = try await client.listLibrary()
+            Issue.record("Expected listLibrary to fail after protocol mismatch")
+        } catch let error as DaemonClientError {
+            #expect(error == .protocolVersionMismatch(expected: 1, actual: 2))
+        }
+    }
 }

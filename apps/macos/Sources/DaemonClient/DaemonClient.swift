@@ -2,78 +2,78 @@ import Darwin
 import Foundation
 import OSLog
 
-private struct RpcRequestEnvelope<Params: Encodable>: Encodable {
+struct RpcRequestEnvelope<Params: Encodable>: Encodable {
     let id: UInt64
     let method: String
     let params: Params
 }
 
-private struct EmptyParams: Encodable {}
+struct EmptyParams: Encodable {}
 
-private struct AddPathParams: Encodable {
+struct AddPathParams: Encodable {
     let path: String
 }
 
-private struct RemoveEntryParams: Encodable {
+struct RemoveEntryParams: Encodable {
     let id: String
 }
 
-private struct PreviewScanParams: Encodable {
+struct PreviewScanParams: Encodable {
     let root: String
 }
 
-private struct ImportPathsParams: Encodable {
+struct ImportPathsParams: Encodable {
     let paths: [String]
 }
 
-private struct TouchLibraryParams: Encodable {
+struct TouchLibraryParams: Encodable {
     let path: String
     let page: UInt32?
 }
 
-private struct CreateCollectionParams: Encodable {
+struct CreateCollectionParams: Encodable {
     let title: String
     let entryIds: [String]
 }
 
-private struct CollectionAddEntriesParams: Encodable {
+struct CollectionAddEntriesParams: Encodable {
     let id: String
     let entryIds: [String]
 }
 
-private struct CollectionRemoveEntryParams: Encodable {
+struct CollectionRemoveEntryParams: Encodable {
     let id: String
     let entryId: String
 }
 
-private struct CollectionMoveEntryParams: Encodable {
+struct CollectionMoveEntryParams: Encodable {
     let id: String
     let entryId: String
     let delta: Int32
 }
 
-private struct CollectionRenameParams: Encodable {
+struct CollectionRenameParams: Encodable {
     let id: String
     let title: String
 }
 
-private struct CollectionDissolveParams: Encodable {
+struct CollectionDissolveParams: Encodable {
     let id: String
 }
 
-private struct ValidateExternalOpenPathParams: Encodable {
+struct ValidateExternalOpenPathParams: Encodable {
     let path: String
 }
 
-private struct JobIdParams: Encodable {
+struct JobIdParams: Encodable {
     let jobId: String
 }
 
-private struct PathParams: Encodable {
+struct PathParams: Encodable {
     let path: String
 }
 
-private struct EstimateDiskUsageParams: Encodable {
+struct EstimateDiskUsageParams: Encodable {
     let path: String
     let scale: UInt8
     let engine: String?
@@ -83,45 +83,45 @@ private struct EstimateDiskUsageParams: Encodable {
     let outputMaxSide: UInt32?
 }
 
-private struct PreviewPageParams: Encodable {
+struct PreviewPageParams: Encodable {
     let source: String
     let pageIndex: UInt32
     let options: EnhanceOptionsDto?
 }
 
-private struct CacheGroupParams: Encodable {
+struct CacheGroupParams: Encodable {
     let id: CacheGroupId
 }
 
-private struct CacheEntryParams: Encodable {
+struct CacheEntryParams: Encodable {
     let id: CacheGroupId
     let key: String
 }
 
-private struct CacheBookPartsParams: Encodable {
+struct CacheBookPartsParams: Encodable {
     let parts: [CachePartRef]
 }
 
-private struct ReaderStateParams: Encodable {
+struct ReaderStateParams: Encodable {
     let jobId: String?
     let source: String?
 }
 
-private struct PreparePagesParams: Encodable {
+struct PreparePagesParams: Encodable {
     let jobId: String?
     let source: String?
     let pageIndexes: [UInt32]
     let preferOriginal: Bool
 }
 
-private struct EnhancePagesParams: Encodable {
+struct EnhancePagesParams: Encodable {
     let source: String?
     let jobId: String?
     let pageIndexes: [UInt32]
     let options: EnhanceOptionsDto?
 }
 
-private struct PreheatParams: Encodable {
+struct PreheatParams: Encodable {
     let options: EnhanceOptionsDto?
 }
 
@@ -131,13 +131,13 @@ private struct RawFrameHeader: Decodable {
     let error: DaemonRpcError?
 }
 
-private struct RawResponseEnvelope<ResultType: Decodable>: Decodable {
+struct RawResponseEnvelope<ResultType: Decodable>: Decodable {
     let id: UInt64
     let result: ResultType?
     let error: DaemonRpcError?
 }
 
-private struct RawEventEnvelope<Payload: Decodable>: Decodable {
+struct RawEventEnvelope<Payload: Decodable>: Decodable {
     let event: String
     let payload: Payload
 }
@@ -211,6 +211,8 @@ public actor DaemonClient {
     private var pending: [UInt64: CheckedContinuation<Data, Error>] = [:]
     private var intentionalStop = false
     private var restartCount = 0
+    private var protocolMismatchError: DaemonClientError?
+    private var negotiatedProtocolVersion: Int?
 
     private var eventContinuation: AsyncStream<DaemonEvent>.Continuation?
     public nonisolated let events: AsyncStream<DaemonEvent>
@@ -243,6 +245,8 @@ public actor DaemonClient {
 
     public func stop() async {
         intentionalStop = true
+        protocolMismatchError = nil
+        negotiatedProtocolVersion = nil
         let proc = process
         let stdin = stdinHandle
         process = nil
@@ -271,6 +275,8 @@ public actor DaemonClient {
         stderrReader = nil
         stdoutTask?.cancel()
         stderrTask?.cancel()
+        protocolMismatchError = nil
+        negotiatedProtocolVersion = nil
         stdoutTask = nil
         stderrTask = nil
     }
@@ -334,7 +340,30 @@ public actor DaemonClient {
     // MARK: - Typed RPC Methods
 
     public func ping() async throws -> PingResult {
-        try await call(method: "system.ping", params: EmptyParams(), as: PingResult.self)
+        let result = try await call(method: "system.ping", params: EmptyParams(), as: PingResult.self)
+        negotiatedProtocolVersion = result.protocolVersion
+        if result.protocolVersion != DaemonProtocol.supportedVersion {
+            protocolMismatchError = .protocolVersionMismatch(
+                expected: DaemonProtocol.supportedVersion,
+                actual: result.protocolVersion
+            )
+        } else {
+            protocolMismatchError = nil
+        }
+        return result
+    }
+
+    public func verifyProtocolVersion(_ version: Int) throws {
+        negotiatedProtocolVersion = version
+        if version != DaemonProtocol.supportedVersion {
+            let err = DaemonClientError.protocolVersionMismatch(
+                expected: DaemonProtocol.supportedVersion,
+                actual: version
+            )
+            protocolMismatchError = err
+            throw err
+        }
+        protocolMismatchError = nil
     }
 
     public func listLibrary() async throws -> LibraryIndex {
@@ -629,6 +658,9 @@ public actor DaemonClient {
         params: Params,
         as type: ResultType.Type
     ) async throws -> ResultType {
+        if method != "system.ping", let mismatch = protocolMismatchError {
+            throw mismatch
+        }
         if process == nil || process?.isRunning == false {
             if !intentionalStop {
                 try launchProcess()
@@ -726,6 +758,8 @@ public actor DaemonClient {
         stderrReader = nil
         stdoutTask?.cancel()
         stderrTask?.cancel()
+        protocolMismatchError = nil
+        negotiatedProtocolVersion = nil
 
         let binaryURL = try resolveBinaryURL()
         let workRootURL = resolveWorkRootURL()
@@ -807,6 +841,15 @@ public actor DaemonClient {
             switch eventName {
             case "daemon.ready":
                 if let env = try? JSONDecoder().decode(RawEventEnvelope<DaemonReadyPayload>.self, from: data) {
+                    negotiatedProtocolVersion = env.payload.protocolVersion
+                    if env.payload.protocolVersion != DaemonProtocol.supportedVersion {
+                        protocolMismatchError = .protocolVersionMismatch(
+                            expected: DaemonProtocol.supportedVersion,
+                            actual: env.payload.protocolVersion
+                        )
+                    } else {
+                        protocolMismatchError = nil
+                    }
                     eventContinuation?.yield(.ready(env.payload))
                 }
             case "job.progress":
@@ -829,6 +872,8 @@ public actor DaemonClient {
         stderrReader = nil
         stdoutTask?.cancel()
         stderrTask?.cancel()
+        protocolMismatchError = nil
+        negotiatedProtocolVersion = nil
         stdoutTask = nil
         stderrTask = nil
 

@@ -1,0 +1,27 @@
+{
+  "method": "reader.lookup_enhance_pages",
+  "request": {
+    "source": "/tmp/sample.cbz",
+    "jobId": null,
+    "pageIndexes": [
+      0
+    ],
+    "options": {
+      "preset": "balanced",
+      "scale": 2,
+      "noiseLevel": 0,
+      "tta": false,
+      "gpuId": null,
+      "engine": "realcugan-coreml",
+      "cuganModel": "up2x-conservative"
+    }
+  },
+  "response": [
+    {
+      "index": 0,
+      "name": "001.jpg",
+      "kind": "enhanced",
+      "path": "/tmp/reader-enhance/0000.jpg"
+    }
+  ]
+}

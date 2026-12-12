@@ -1,0 +1,19 @@
+{
+  "errors": [
+    {
+      "id": 1,
+      "error": {
+        "code": "INVALID_ARGUMENT",
+        "message": "未知方法: foo.bar"
+      }
+    },
+    {
+      "id": 2,
+      "error": {
+        "code": "IO_ERROR",
+        "message": "读取失败",
+        "detail": "permission denied"
+      }
+    }
+  ]
+}

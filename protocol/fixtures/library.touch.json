@@ -1,0 +1,10 @@
+{
+  "method": "library.touch",
+  "request": {
+    "path": "/tmp/sample.cbz",
+    "page": 3
+  },
+  "response": {
+    "ok": true
+  }
+}

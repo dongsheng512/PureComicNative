@@ -1,0 +1,18 @@
+{
+  "method": "library.preview_scan",
+  "request": {
+    "root": "/tmp/comics"
+  },
+  "response": {
+    "root": "/tmp/comics",
+    "truncated": false,
+    "candidates": [
+      {
+        "path": "/tmp/comics/vol1.cbz",
+        "title": "Vol 1",
+        "kind": "cbz",
+        "alreadyInLibrary": false
+      }
+    ]
+  }
+}

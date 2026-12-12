@@ -1,0 +1,14 @@
+{
+  "method": "job.probe_resume",
+  "request": {
+    "path": "/tmp/sample.cbz"
+  },
+  "response": {
+    "jobId": "job-001",
+    "pagesDone": 5,
+    "pagesTotal": 24,
+    "nextPage": 5,
+    "source": "/tmp/sample.cbz",
+    "message": "可从第 6 页继续"
+  }
+}

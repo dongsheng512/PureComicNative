@@ -1,0 +1,9 @@
+{
+  "method": "library.remove_entry",
+  "request": {
+    "id": "book-001"
+  },
+  "response": {
+    "ok": true
+  }
+}

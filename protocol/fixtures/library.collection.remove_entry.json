@@ -1,0 +1,10 @@
+{
+  "method": "library.collection.remove_entry",
+  "request": {
+    "id": "col-001",
+    "entryId": "book-002"
+  },
+  "response": {
+    "ok": true
+  }
+}

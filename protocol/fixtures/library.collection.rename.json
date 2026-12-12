@@ -1,0 +1,10 @@
+{
+  "method": "library.collection.rename",
+  "request": {
+    "id": "col-001",
+    "title": "Renamed Series"
+  },
+  "response": {
+    "ok": true
+  }
+}

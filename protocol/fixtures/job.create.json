@@ -1,0 +1,35 @@
+{
+  "method": "job.create",
+  "request": {
+    "source": "/tmp/sample.cbz",
+    "engine": "realcugan-coreml",
+    "preset": "balanced",
+    "output": {
+      "dir": "/tmp/out",
+      "container": "cbz",
+      "imageFormat": "jpeg",
+      "jpegQuality": 92,
+      "webpQuality": null,
+      "naming": null,
+      "outputMaxSide": 3200
+    },
+    "enhance": {
+      "scale": 2,
+      "noiseLevel": 0,
+      "tileSize": null,
+      "tta": false,
+      "gpuId": null,
+      "cuganModel": "up2x-conservative"
+    }
+  },
+  "response": {
+    "jobId": "job-001",
+    "resumed": false,
+    "pagesDone": 0,
+    "pagesTotal": 24,
+    "nextPage": 0,
+    "actualScale": 2,
+    "actualNoise": 0,
+    "actualCuganModel": "up2x-conservative"
+  }
+}

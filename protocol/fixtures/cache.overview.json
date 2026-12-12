@@ -1,0 +1,23 @@
+{
+  "method": "cache.overview",
+  "request": {},
+  "response": {
+    "groups": [
+      {
+        "id": "reader",
+        "kind": "reader",
+        "bytes": 1024,
+        "files": 2,
+        "entries": 1,
+        "reclaimBytes": 1024,
+        "reclaimFiles": 2,
+        "capBytes": 2147483648,
+        "capEntries": 10,
+        "busy": false
+      }
+    ],
+    "totalBytes": 1024,
+    "reclaimableBytes": 1024,
+    "freeBytes": 10737418240
+  }
+}

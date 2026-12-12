@@ -1,0 +1,16 @@
+{
+  "method": "engine.validate_source",
+  "request": {
+    "path": "/tmp/sample.cbz"
+  },
+  "response": {
+    "kind": "cbz",
+    "pageCount": 24,
+    "hasComicInfo": false,
+    "warnings": [],
+    "pageNames": [
+      "001.jpg",
+      "002.jpg"
+    ]
+  }
+}

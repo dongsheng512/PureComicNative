@@ -1,0 +1,10 @@
+{
+  "method": "cache.clear_group",
+  "request": {
+    "id": "reader"
+  },
+  "response": {
+    "removed": 2,
+    "bytesFreed": 1024
+  }
+}

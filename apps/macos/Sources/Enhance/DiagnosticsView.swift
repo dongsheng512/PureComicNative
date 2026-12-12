@@ -7,23 +7,50 @@ public struct DiagnosticsView: View {
     @Bindable var vm: EnhanceViewModel
     let daemonPid: Int32?
     let restartCount: Int
+    let protocolVersion: Int?
+    let protocolWarning: String?
 
     @State private var copiedFeedback = false
 
-    public init(vm: EnhanceViewModel, daemonPid: Int32?, restartCount: Int) {
+    public init(
+        vm: EnhanceViewModel,
+        daemonPid: Int32?,
+        restartCount: Int,
+        protocolVersion: Int? = nil,
+        protocolWarning: String? = nil
+    ) {
         self.vm = vm
         self.daemonPid = daemonPid
         self.restartCount = restartCount
+        self.protocolVersion = protocolVersion
+        self.protocolWarning = protocolWarning
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             healthStrip
+            if let protocolWarning {
+                HStack(spacing: 8) {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.red)
+                    Text(protocolWarning)
+                        .font(.caption)
+                        .foregroundStyle(.red)
+                    Spacer()
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .background(Color.red.opacity(0.08))
+            }
             Divider()
 
             Form {
                 Section("运行态") {
                     LabeledContent("守护进程 PID", value: daemonPid.map(String.init) ?? "未运行")
+                    LabeledContent(
+                        "协议版本",
+                        value: protocolVersion.map { "v\($0) (期望 v\(DaemonProtocol.supportedVersion))" } ?? "未知"
+                    )
                     LabeledContent("自动恢复次数", value: "\(restartCount)")
                     if let report = vm.doctorReport {
                         LabeledContent("核心版本", value: report.appVersion)
@@ -108,6 +135,9 @@ public struct DiagnosticsView: View {
                 text: daemonPid.map { "Daemon #\($0)" } ?? "Daemon 离线",
                 tint: daemonPid != nil ? .green : .red
             )
+            if protocolWarning != nil {
+                StatusPill(text: "协议版本不兼容", tint: .red)
+            }
             if let report = vm.doctorReport {
                 StatusPill(
                     text: report.engine.available ? "Core ML 就绪" : "引擎异常",

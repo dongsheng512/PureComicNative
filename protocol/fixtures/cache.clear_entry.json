@@ -1,0 +1,11 @@
+{
+  "method": "cache.clear_entry",
+  "request": {
+    "id": "reader",
+    "key": "book-001"
+  },
+  "response": {
+    "removed": 2,
+    "bytesFreed": 1024
+  }
+}

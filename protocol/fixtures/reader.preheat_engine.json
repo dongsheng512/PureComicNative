@@ -1,0 +1,17 @@
+{
+  "method": "reader.preheat_engine",
+  "request": {
+    "options": {
+      "preset": "balanced",
+      "scale": 2,
+      "noiseLevel": 0,
+      "tta": false,
+      "gpuId": null,
+      "engine": "realcugan-coreml",
+      "cuganModel": "up2x-conservative"
+    }
+  },
+  "response": {
+    "ok": true
+  }
+}

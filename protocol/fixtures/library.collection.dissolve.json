@@ -1,0 +1,9 @@
+{
+  "method": "library.collection.dissolve",
+  "request": {
+    "id": "col-001"
+  },
+  "response": {
+    "ok": true
+  }
+}

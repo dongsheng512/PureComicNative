@@ -1,0 +1,15 @@
+{
+  "method": "cache.clear_book",
+  "request": {
+    "parts": [
+      {
+        "group": "reader",
+        "key": "book-001"
+      }
+    ]
+  },
+  "response": {
+    "removed": 2,
+    "bytesFreed": 1024
+  }
+}

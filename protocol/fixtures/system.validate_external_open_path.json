@@ -1,0 +1,9 @@
+{
+  "method": "system.validate_external_open_path",
+  "request": {
+    "path": "/tmp/sample.cbz"
+  },
+  "response": {
+    "path": "/tmp/sample.cbz"
+  }
+}

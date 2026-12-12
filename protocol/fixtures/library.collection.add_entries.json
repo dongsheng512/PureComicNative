@@ -1,0 +1,12 @@
+{
+  "method": "library.collection.add_entries",
+  "request": {
+    "id": "col-001",
+    "entryIds": [
+      "book-002"
+    ]
+  },
+  "response": {
+    "ok": true
+  }
+}

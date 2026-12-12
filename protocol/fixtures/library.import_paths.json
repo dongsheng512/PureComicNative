@@ -1,0 +1,19 @@
+{
+  "method": "library.import_paths",
+  "request": {
+    "paths": [
+      "/tmp/comics/vol1.cbz"
+    ]
+  },
+  "response": {
+    "added": 1,
+    "updated": 0,
+    "existed": 0,
+    "skipped": 0,
+    "failed": 0,
+    "titles": [
+      "Vol 1"
+    ],
+    "message": "已导入 1 本"
+  }
+}

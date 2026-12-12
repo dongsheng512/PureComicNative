@@ -1,0 +1,7 @@
+{
+  "method": "reader.unload_models",
+  "request": {},
+  "response": {
+    "ok": true
+  }
+}

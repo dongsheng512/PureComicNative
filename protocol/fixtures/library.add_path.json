@@ -1,0 +1,23 @@
+{
+  "method": "library.add_path",
+  "request": {
+    "path": "/tmp/sample.cbz"
+  },
+  "response": {
+    "id": "book-001",
+    "path": "/tmp/sample.cbz",
+    "kind": "cbz",
+    "title": "Sample Comic",
+    "pageCount": 24,
+    "coverPath": "/tmp/covers/book-001.jpg",
+    "coverLen": 12345,
+    "coverMtime": 1700000000,
+    "lastReadPage": 3,
+    "addedAt": "2026-12-01T10:00:00Z",
+    "lastOpenedAt": "2026-12-10T12:00:00Z",
+    "jobId": null,
+    "enhanceState": "none",
+    "outputPath": null,
+    "missing": false
+  }
+}

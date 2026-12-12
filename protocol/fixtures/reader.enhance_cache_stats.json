@@ -1,0 +1,10 @@
+{
+  "method": "reader.enhance_cache_stats",
+  "request": {},
+  "response": {
+    "bytes": 4096,
+    "files": 4,
+    "maxBytes": 2147483648,
+    "maxFiles": 400
+  }
+}

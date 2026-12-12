@@ -1,0 +1,18 @@
+{
+  "method": "job.get",
+  "request": {
+    "jobId": "job-001"
+  },
+  "response": {
+    "jobId": "job-001",
+    "state": "completed",
+    "source": "/tmp/sample.cbz",
+    "outputPath": "/tmp/out/sample_enhanced.cbz",
+    "pagesDone": 24,
+    "pagesTotal": 24,
+    "stage": "done",
+    "etaSec": null,
+    "error": null,
+    "message": "已完成"
+  }
+}

@@ -167,7 +167,9 @@ private struct NativeSettingsView: View {
             DiagnosticsView(
                 vm: coordinator.enhanceVM,
                 daemonPid: coordinator.daemonPid,
-                restartCount: coordinator.restartCount
+                restartCount: coordinator.restartCount,
+                protocolVersion: coordinator.daemonProtocolVersion,
+                protocolWarning: coordinator.protocolWarning
             )
             .tabItem {
                 Label("诊断", systemImage: "stethoscope")

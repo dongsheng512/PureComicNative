@@ -1,0 +1,21 @@
+{
+  "ready": {
+    "event": "daemon.ready",
+    "payload": {
+      "protocolVersion": 1,
+      "pid": 4242
+    }
+  },
+  "progress": {
+    "event": "job.progress",
+    "payload": {
+      "jobId": "job-001",
+      "stage": "enhance",
+      "pagesDone": 3,
+      "pagesTotal": 24,
+      "currentPage": "003.jpg",
+      "etaSec": 42,
+      "message": "处理中"
+    }
+  }
+}

@@ -1,6 +1,4 @@
-mod dispatch;
-mod open_paths;
-mod protocol;
+use comic_daemon::{dispatch, protocol};
 
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
@@ -164,7 +162,7 @@ async fn main() {
     let ready = RpcEvent {
         event: "daemon.ready".to_string(),
         payload: json!({
-            "protocolVersion": 1,
+            "protocolVersion": protocol::PROTOCOL_VERSION,
             "pid": std::process::id(),
         }),
     };

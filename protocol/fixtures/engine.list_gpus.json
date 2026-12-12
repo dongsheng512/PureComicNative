@@ -1,0 +1,11 @@
+{
+  "method": "engine.list_gpus",
+  "request": {},
+  "response": [
+    {
+      "id": 0,
+      "name": "Apple Silicon GPU",
+      "isCpu": false
+    }
+  ]
+}

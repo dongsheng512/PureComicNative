@@ -1,0 +1,7 @@
+{
+  "method": "job.clear_finished",
+  "request": {},
+  "response": {
+    "removed": 1
+  }
+}

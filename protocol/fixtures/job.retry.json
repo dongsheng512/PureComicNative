@@ -1,0 +1,16 @@
+{
+  "method": "job.retry",
+  "request": {
+    "jobId": "job-001"
+  },
+  "response": {
+    "jobId": "job-001",
+    "resumed": true,
+    "pagesDone": 5,
+    "pagesTotal": 24,
+    "nextPage": 5,
+    "actualScale": 2,
+    "actualNoise": 0,
+    "actualCuganModel": "up2x-conservative"
+  }
+}

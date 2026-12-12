@@ -1,0 +1,8 @@
+{
+  "method": "reader.clear_enhance_cache",
+  "request": {},
+  "response": {
+    "removed": 4,
+    "bytesFreed": 4096
+  }
+}

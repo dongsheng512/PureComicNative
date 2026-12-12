@@ -1,0 +1,39 @@
+{
+  "method": "system.doctor",
+  "request": {},
+  "response": {
+    "appVersion": "0.5.0",
+    "engine": {
+      "id": "realcugan-coreml",
+      "available": true,
+      "detail": "Real-CUGAN Core ML · 目录批处理 · 线程 -j 2:2:2",
+      "version": "1.0",
+      "threads": "2:2:2",
+      "mode": "directory",
+      "isMock": false
+    },
+    "gpus": [
+      {
+        "id": 0,
+        "name": "Apple Silicon GPU",
+        "isCpu": false
+      }
+    ],
+    "workRoot": "/tmp/work",
+    "useMockEngine": false,
+    "os": "macos",
+    "arch": "aarch64",
+    "freeWorkBytes": 10737418240,
+    "jobsOnDisk": 0,
+    "timestamp": "2026-12-12T10:00:00Z",
+    "hostTarget": "aarch64-apple-darwin",
+    "waifu2xBinary": null,
+    "waifu2xModels": null,
+    "waifu2xBundleFound": true,
+    "enhanceMode": "directory",
+    "waifu2xJobs": "2:2:2",
+    "extractConcurrency": 4,
+    "unrarBinary": null,
+    "unrarFound": false
+  }
+}

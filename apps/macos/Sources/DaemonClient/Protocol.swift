@@ -19,11 +19,16 @@ public struct DaemonRpcError: Error, LocalizedError, Codable, Sendable, Equatabl
     }
 }
 
-public enum DaemonClientError: Error, LocalizedError, Sendable {
+public enum DaemonProtocol {
+    public static let supportedVersion: Int = 1
+}
+
+public enum DaemonClientError: Error, LocalizedError, Sendable, Equatable {
     case binaryNotFound(String)
     case notRunning
     case processExited(Int32)
     case invalidResponse(String)
+    case protocolVersionMismatch(expected: Int, actual: Int)
     case rpc(DaemonRpcError)
 
     public var errorDescription: String? {
@@ -36,6 +41,8 @@ public enum DaemonClientError: Error, LocalizedError, Sendable {
             return "purecomic-daemon 意外退出 (exit \(status))"
         case .invalidResponse(let msg):
             return "无效的守护进程响应: \(msg)"
+        case .protocolVersionMismatch(let expected, let actual):
+            return "守护进程协议版本不兼容 (期望 v\(expected)，实际 v\(actual))，请重新编译或更新应用"
         case .rpc(let err):
             return err.errorDescription
         }

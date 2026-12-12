@@ -1,0 +1,13 @@
+{
+  "method": "engine.status",
+  "request": {},
+  "response": {
+    "id": "realcugan-coreml",
+    "available": true,
+    "detail": "Real-CUGAN Core ML · 目录批处理 · 线程 -j 2:2:2",
+    "version": "1.0",
+    "threads": "2:2:2",
+    "mode": "directory",
+    "isMock": false
+  }
+}

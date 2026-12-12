@@ -1,0 +1,11 @@
+{
+  "method": "library.collection.move_entry",
+  "request": {
+    "id": "col-001",
+    "entryId": "book-001",
+    "delta": 1
+  },
+  "response": {
+    "ok": true
+  }
+}

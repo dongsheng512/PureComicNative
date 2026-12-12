@@ -1,0 +1,9 @@
+{
+  "method": "job.remove",
+  "request": {
+    "jobId": "job-001"
+  },
+  "response": {
+    "ok": true
+  }
+}

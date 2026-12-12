@@ -1,0 +1,19 @@
+{
+  "method": "cache.group_entries",
+  "request": {
+    "id": "reader"
+  },
+  "response": [
+    {
+      "key": "book-001",
+      "bookId": "book-001",
+      "title": "Sample Comic",
+      "source": "/tmp/sample.cbz",
+      "sourceMissing": false,
+      "bytes": 1024,
+      "files": 2,
+      "reclaimBytes": 1024,
+      "lastUsed": 1700000000
+    }
+  ]
+}

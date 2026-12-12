@@ -43,6 +43,8 @@ public final class AppCoordinator {
     }
 
     public var daemonPid: Int32?
+    public var daemonProtocolVersion: Int?
+    public var protocolWarning: String?
     public var restartCount: Int = 0
     public var daemonStatusText: String = "正在启动守护进程..."
 
@@ -112,7 +114,17 @@ public final class AppCoordinator {
             listenEvents()
             let ping = try await client.ping()
             daemonPid = ping.pid
-            daemonStatusText = "Daemon PID \(ping.pid)"
+            daemonProtocolVersion = ping.protocolVersion
+            do {
+                try await client.verifyProtocolVersion(ping.protocolVersion)
+                protocolWarning = nil
+                daemonStatusText = "Daemon PID \(ping.pid)"
+            } catch {
+                protocolWarning = error.localizedDescription
+                daemonStatusText = error.localizedDescription
+                isStarted = true
+                return
+            }
             startIdleRecycleLoop()
             isStarted = true
 
@@ -196,7 +208,18 @@ public final class AppCoordinator {
                 switch event {
                 case .ready(let payload):
                     self.daemonPid = payload.pid
-                    self.daemonStatusText = "Daemon PID \(payload.pid)"
+                    self.daemonProtocolVersion = payload.protocolVersion
+                    if payload.protocolVersion != DaemonProtocol.supportedVersion {
+                        let msg = DaemonClientError.protocolVersionMismatch(
+                            expected: DaemonProtocol.supportedVersion,
+                            actual: payload.protocolVersion
+                        ).localizedDescription
+                        self.protocolWarning = msg
+                        self.daemonStatusText = msg
+                    } else {
+                        self.protocolWarning = nil
+                        self.daemonStatusText = "Daemon PID \(payload.pid)"
+                    }
                 case .crashed(let status):
                     self.restartCount = await self.client.getRestartCount()
                     self.daemonStatusText = "Daemon 异常退出 (\(status))，恢复中..."

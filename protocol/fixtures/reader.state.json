@@ -1,0 +1,23 @@
+{
+  "method": "reader.state",
+  "request": {
+    "jobId": null,
+    "source": "/tmp/sample.cbz"
+  },
+  "response": {
+    "jobId": null,
+    "source": "/tmp/sample.cbz",
+    "title": "Sample Comic",
+    "pageCount": 24,
+    "jobState": null,
+    "pagesDone": 0,
+    "pages": [
+      {
+        "index": 0,
+        "name": "001.jpg",
+        "status": "pending",
+        "kind": "original"
+      }
+    ]
+  }
+}

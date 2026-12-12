@@ -1,0 +1,9 @@
+{
+  "method": "system.ping",
+  "request": {},
+  "response": {
+    "pong": true,
+    "protocolVersion": 1,
+    "pid": 4242
+  }
+}

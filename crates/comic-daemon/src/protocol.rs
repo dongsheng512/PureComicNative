@@ -2,6 +2,8 @@ use comic_core::error::AppError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub const PROTOCOL_VERSION: u32 = 1;
+
 #[derive(Debug, Deserialize)]
 pub struct RpcRequest {
     pub id: u64,

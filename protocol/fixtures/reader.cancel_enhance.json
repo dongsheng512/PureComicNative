@@ -1,0 +1,7 @@
+{
+  "method": "reader.cancel_enhance",
+  "request": {},
+  "response": {
+    "ok": true
+  }
+}

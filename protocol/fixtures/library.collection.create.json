@@ -1,0 +1,17 @@
+{
+  "method": "library.collection.create",
+  "request": {
+    "title": "Sample Series",
+    "entryIds": [
+      "book-001"
+    ]
+  },
+  "response": {
+    "id": "col-001",
+    "title": "Sample Series",
+    "entryIds": [
+      "book-001"
+    ],
+    "coverEntryId": "book-001"
+  }
+}

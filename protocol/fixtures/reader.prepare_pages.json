@@ -1,0 +1,20 @@
+{
+  "method": "reader.prepare_pages",
+  "request": {
+    "jobId": null,
+    "source": "/tmp/sample.cbz",
+    "pageIndexes": [
+      0,
+      1
+    ],
+    "preferOriginal": true
+  },
+  "response": [
+    {
+      "index": 0,
+      "name": "001.jpg",
+      "kind": "original",
+      "path": "/tmp/reader/0000.jpg"
+    }
+  ]
+}

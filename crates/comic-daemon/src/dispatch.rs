@@ -198,6 +198,118 @@ fn to_value<T: serde::Serialize>(v: T) -> Result<Value, RpcError> {
     serde_json::to_value(v).map_err(|e| RpcError::from(AppError::from(e)))
 }
 
+pub const ALL_RPC_METHODS: &[&str] = &[
+    "system.ping",
+    "system.validate_external_open_path",
+    "system.doctor",
+    "system.export_diagnostics",
+    "library.list",
+    "library.add_path",
+    "library.remove_entry",
+    "library.preview_scan",
+    "library.import_paths",
+    "library.touch",
+    "library.collection.create",
+    "library.collection.add_entries",
+    "library.collection.remove_entry",
+    "library.collection.move_entry",
+    "library.collection.rename",
+    "library.collection.dissolve",
+    "job.create",
+    "job.retry",
+    "job.probe_resume",
+    "job.cancel",
+    "job.get",
+    "job.list",
+    "job.clear_finished",
+    "job.remove",
+    "engine.validate_source",
+    "engine.estimate_disk_usage",
+    "engine.list_gpus",
+    "engine.status",
+    "engine.preview_page",
+    "engine.list",
+    "cache.overview",
+    "cache.clear_group",
+    "cache.group_entries",
+    "cache.clear_entry",
+    "cache.book_entries",
+    "cache.clear_book",
+    "reader.state",
+    "reader.prepare_pages",
+    "reader.enhance_pages",
+    "reader.lookup_enhance_pages",
+    "reader.enhance_cache_stats",
+    "reader.clear_enhance_cache",
+    "reader.cancel_enhance",
+    "reader.preheat_engine",
+    "reader.unload_models",
+];
+
+pub fn validate_request_params(method: &str, params: Value) -> Result<(), RpcError> {
+    match method {
+        "system.ping"
+        | "library.list"
+        | "job.list"
+        | "job.clear_finished"
+        | "engine.list_gpus"
+        | "engine.status"
+        | "cache.overview"
+        | "cache.book_entries"
+        | "system.doctor"
+        | "system.export_diagnostics"
+        | "engine.list"
+        | "reader.enhance_cache_stats"
+        | "reader.clear_enhance_cache"
+        | "reader.cancel_enhance"
+        | "reader.unload_models" => Ok(()),
+        "library.add_path" => parse_params::<AddPathParams>(params).map(|_| ()),
+        "library.remove_entry" => parse_params::<RemoveEntryParams>(params).map(|_| ()),
+        "library.preview_scan" => parse_params::<PreviewScanParams>(params).map(|_| ()),
+        "library.import_paths" => parse_params::<ImportPathsParams>(params).map(|_| ()),
+        "library.touch" => parse_params::<TouchLibraryParams>(params).map(|_| ()),
+        "library.collection.create" => parse_params::<CreateCollectionParams>(params).map(|_| ()),
+        "library.collection.add_entries" => {
+            parse_params::<CollectionAddEntriesParams>(params).map(|_| ())
+        }
+        "library.collection.remove_entry" => {
+            parse_params::<CollectionRemoveEntryParams>(params).map(|_| ())
+        }
+        "library.collection.move_entry" => {
+            parse_params::<CollectionMoveEntryParams>(params).map(|_| ())
+        }
+        "library.collection.rename" => parse_params::<CollectionRenameParams>(params).map(|_| ()),
+        "library.collection.dissolve" => {
+            parse_params::<CollectionDissolveParams>(params).map(|_| ())
+        }
+        "system.validate_external_open_path" => {
+            parse_params::<ValidateExternalOpenPathParams>(params).map(|_| ())
+        }
+        "job.create" => parse_params::<CreateJobRequest>(params).map(|_| ()),
+        "job.retry" | "job.cancel" | "job.get" | "job.remove" => {
+            parse_params::<JobIdParams>(params).map(|_| ())
+        }
+        "job.probe_resume" | "engine.validate_source" => {
+            parse_params::<PathParams>(params).map(|_| ())
+        }
+        "engine.estimate_disk_usage" => parse_params::<EstimateDiskUsageParams>(params).map(|_| ()),
+        "engine.preview_page" => parse_params::<PreviewPageParams>(params).map(|_| ()),
+        "cache.clear_group" | "cache.group_entries" => {
+            parse_params::<CacheGroupParams>(params).map(|_| ())
+        }
+        "cache.clear_entry" => parse_params::<CacheEntryParams>(params).map(|_| ()),
+        "cache.clear_book" => parse_params::<CacheBookPartsParams>(params).map(|_| ()),
+        "reader.state" => parse_params::<ReaderStateParams>(params).map(|_| ()),
+        "reader.prepare_pages" => parse_params::<PreparePagesParams>(params).map(|_| ()),
+        "reader.enhance_pages" => parse_params::<EnhancePagesParams>(params).map(|_| ()),
+        "reader.lookup_enhance_pages" => {
+            parse_params::<LookupEnhancePagesParams>(params).map(|_| ())
+        }
+        "reader.preheat_engine" => parse_params::<PreheatParams>(params).map(|_| ()),
+        other => Err(RpcError::invalid(format!("未知方法: {other}"))),
+    }
+}
+
 pub async fn dispatch(
     scheduler: Arc<Scheduler>,
     method: &str,
@@ -206,7 +318,7 @@ pub async fn dispatch(
     match method {
         "system.ping" => Ok(json!({
             "pong": true,
-            "protocolVersion": 1,
+            "protocolVersion": crate::protocol::PROTOCOL_VERSION,
             "pid": std::process::id(),
         })),
         "library.list" => {

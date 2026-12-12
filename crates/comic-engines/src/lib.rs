@@ -257,9 +257,11 @@ pub struct EnhanceBatchResult {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct GpuInfo {
     pub id: i32,
     pub name: String,
+    #[serde(alias = "is_cpu")]
     pub is_cpu: bool,
 }
 

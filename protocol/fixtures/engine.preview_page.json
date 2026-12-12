@@ -1,0 +1,27 @@
+{
+  "method": "engine.preview_page",
+  "request": {
+    "source": "/tmp/sample.cbz",
+    "pageIndex": 0,
+    "options": {
+      "preset": "balanced",
+      "scale": 2,
+      "noiseLevel": 0,
+      "tta": false,
+      "gpuId": null,
+      "engine": "realcugan-coreml",
+      "cuganModel": "up2x-conservative"
+    }
+  },
+  "response": {
+    "pageIndex": 0,
+    "pageName": "001.jpg",
+    "beforeDataUrl": "data:image/png;base64,AAAA",
+    "afterDataUrl": "data:image/png;base64,BBBB",
+    "widthBefore": 800,
+    "heightBefore": 1200,
+    "widthAfter": 1600,
+    "heightAfter": 2400,
+    "engine": "realcugan-coreml"
+  }
+}

@@ -1,0 +1,7 @@
+{
+  "method": "system.export_diagnostics",
+  "request": {},
+  "response": {
+    "zipPath": "/tmp/work/diagnostics-20261212.zip"
+  }
+}
