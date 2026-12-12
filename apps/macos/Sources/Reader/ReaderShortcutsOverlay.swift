@@ -1,0 +1,153 @@
+import AppKit
+import DesignSystem
+import SwiftUI
+
+extension ReaderRootView {
+    var keyboardShortcutsLayer: some View {
+        Group {
+            Button("") { vm.stepVisual(left: true) }
+                .keyboardShortcut(.leftArrow, modifiers: [])
+            Button("") { vm.stepVisual(left: false) }
+                .keyboardShortcut(.rightArrow, modifiers: [])
+            Button("") { vm.step(1) }
+                .keyboardShortcut(.space, modifiers: [])
+            Button("") { vm.step(-1) }
+                .keyboardShortcut(.space, modifiers: .shift)
+            Button("") { vm.step(-1) }
+                .keyboardShortcut(.delete, modifiers: [])
+            Button("") { vm.goToPage(0) }
+                .keyboardShortcut(.home, modifiers: [])
+            Button("") { vm.goToPage(max(0, vm.totalPages - 1)) }
+                .keyboardShortcut(.end, modifiers: [])
+            Button("") { vm.setReadingMode(.single) }
+                .keyboardShortcut("1", modifiers: [])
+            Button("") { vm.setReadingMode(.double) }
+                .keyboardShortcut("2", modifiers: [])
+            Button("") { vm.setReadingMode(.webtoon) }
+                .keyboardShortcut("3", modifiers: [])
+            Button("") { vm.setDirection(vm.direction == .ltr ? .rtl : .ltr) }
+                .keyboardShortcut("r", modifiers: [])
+            Button("") { NSApp.keyWindow?.toggleFullScreen(nil) }
+                .keyboardShortcut("f", modifiers: [])
+            Button("") {
+                withAnimation(.easeInOut(duration: 0.2)) {
+                    vm.toggleChrome()
+                }
+            }
+            .keyboardShortcut("h", modifiers: [])
+            Button("") {
+                vm.toggleAiQuick()
+            }
+            .keyboardShortcut("a", modifiers: [.command, .shift])
+            Button("") {
+                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                    showThumbnails.toggle()
+                }
+            }
+            .keyboardShortcut("g", modifiers: [])
+            Button("") {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    showShortcutsSheet.toggle()
+                }
+            }
+            .keyboardShortcut("?", modifiers: [])
+            Button("") { vm.resetZoom() }
+                .keyboardShortcut("0", modifiers: [])
+            Button("") { vm.resetZoom() }
+                .keyboardShortcut("0", modifiers: .command)
+            Button("") { vm.setZoom(vm.zoomScale + 0.25) }
+                .keyboardShortcut("=", modifiers: [])
+            Button("") { vm.setZoom(vm.zoomScale + 0.25) }
+                .keyboardShortcut("=", modifiers: .command)
+            Button("") { vm.setZoom(vm.zoomScale - 0.25) }
+                .keyboardShortcut("-", modifiers: [])
+            Button("") { vm.setZoom(vm.zoomScale - 0.25) }
+                .keyboardShortcut("-", modifiers: .command)
+            Button("") {
+                if isEditingPage {
+                    isEditingPage = false
+                } else if showShortcutsSheet {
+                    showShortcutsSheet = false
+                } else if showThumbnails {
+                    showThumbnails = false
+                } else if vm.zoomScale > 1.02 {
+                    vm.resetZoom()
+                } else if NSApp.keyWindow?.styleMask.contains(.fullScreen) == true {
+                    NSApp.keyWindow?.toggleFullScreen(nil)
+                } else {
+                    Task { await vm.closeReader() }
+                }
+            }
+            .keyboardShortcut(.escape, modifiers: [])
+        }
+        .opacity(0)
+        .allowsHitTesting(false)
+    }
+
+    var shortcutsOverlay: some View {
+        let rows: [(String, String)] = [
+            ("← / → / Space / 滚轮", "上一页 / 下一页"),
+            ("Shift+Space / Backspace", "上一页"),
+            ("Home / End", "首页 / 末页"),
+            ("1 / 2 / 3", "单页 / 双页 / 竖读"),
+            ("G", "打开/关闭页面缩略图"),
+            ("⌘⇧A", "一键开启/关闭 AI 增强"),
+            ("C（按住）", "临时对比原图"),
+            ("⌘+ / ⌘- / 捏合 / 双击", "缩放 / 复位 (⌘0)"),
+            ("F / H / 点画面中央", "全屏 / 隐藏顶栏"),
+            ("?", "打开/关闭快捷键说明"),
+            ("Esc", "关闭浮层 / 复位缩放 / 返回")
+        ]
+        return ZStack {
+            Color.black.opacity(0.35)
+                .ignoresSafeArea()
+                .onTapGesture { showShortcutsSheet = false }
+
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("阅读器快捷键")
+                        .font(.headline)
+                    Spacer()
+                    Button {
+                        showShortcutsSheet = false
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+
+                VStack(spacing: 8) {
+                    ForEach(rows, id: \.0) { key, desc in
+                        HStack {
+                            Text(desc)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(key)
+                                .font(.caption2.monospaced())
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 3)
+                                .background(Color.primary.opacity(0.08), in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+                        }
+                    }
+                }
+            }
+            .padding(20)
+            .frame(width: 340)
+            .foregroundStyle(vm.bgPreset.hudForeground)
+            .adaptiveGlass(
+                interactive: false,
+                tint: vm.bgPreset.onDark ? Color.black.opacity(0.68) : Color.white.opacity(0.82),
+                in: RoundedRectangle(cornerRadius: 18, style: .continuous)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18, style: .continuous)
+                    .strokeBorder(vm.bgPreset.onDark ? Color.white.opacity(0.16) : Color.black.opacity(0.10), lineWidth: 0.75)
+            )
+            .environment(\.colorScheme, vm.bgPreset.onDark ? .dark : .light)
+            .adaptiveGlassFallbackShadow(color: .black.opacity(0.24), radius: 22, y: 8)
+        }
+    }
+}
