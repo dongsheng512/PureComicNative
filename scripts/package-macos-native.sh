@@ -1,0 +1,152 @@
+#!/usr/bin/env bash
+# Build a Release native macOS PureComic.app + .dmg (with 3 Golden Core ML models).
+# Usage: ./scripts/package-macos-native.sh [--app-only]
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+APP_ONLY=false
+if [[ "${1:-}" == "--app-only" ]]; then
+  APP_ONLY=true
+fi
+
+VERSION="$(awk -F'"' '/^\[workspace\.package\]/{f=1} f && /^version =/{print $2; exit}' "$ROOT/Cargo.toml")"
+VERSION="${VERSION:-0.5.0}"
+ARCH="$(uname -m)"
+TP="$ROOT/third_party"
+
+echo "==> [1/6] Verifying 3 Golden Core ML models in $TP..."
+for model_dir in realcugan-coreml realesrgan-coreml animevideo-coreml; do
+  if [[ ! -d "$TP/$model_dir" ]] || [[ -z "$(ls -A "$TP/$model_dir" 2>/dev/null || true)" ]]; then
+    echo "缺少 Core ML 模型: $TP/$model_dir" >&2
+    echo "请先运行 ./scripts/fetch-${model_dir}.sh" >&2
+    exit 1
+  fi
+done
+
+echo "==> [2/6] Building purecomic-daemon (Release)..."
+cargo build --release -p comic-daemon
+
+echo "==> [3/6] Building PureComic (SwiftPM Release)..."
+swift build -c release --package-path apps/macos
+SWIFT_BIN_DIR="$(swift build -c release --package-path apps/macos --show-bin-path)"
+SDK_VER="$(xcrun --sdk macosx --show-sdk-version 2>/dev/null || echo 27.0)"
+
+DIST_DIR="$ROOT/dist-native"
+APP_DIR="$DIST_DIR/PureComic.app"
+CONTENTS_DIR="$APP_DIR/Contents"
+MACOS_DIR="$CONTENTS_DIR/MacOS"
+RES_DIR="$CONTENTS_DIR/Resources"
+RES_TP="$RES_DIR/third_party"
+
+echo "==> [4/6] Assembling $APP_DIR (SDK $SDK_VER)..."
+rm -rf "$APP_DIR"
+mkdir -p "$MACOS_DIR" "$RES_TP"
+
+cp "$SWIFT_BIN_DIR/PureComic" "$MACOS_DIR/PureComic"
+xcrun vtool -set-build-version macos 14.0 "$SDK_VER" -replace -output "$MACOS_DIR/PureComic" "$MACOS_DIR/PureComic"
+cp "$ROOT/target/release/purecomic-daemon" "$MACOS_DIR/purecomic-daemon"
+chmod +x "$MACOS_DIR/PureComic" "$MACOS_DIR/purecomic-daemon"
+
+if [[ -f "$ROOT/apps/macos/Resources/AppIcon.icns" ]]; then
+  cp "$ROOT/apps/macos/Resources/AppIcon.icns" "$RES_DIR/AppIcon.icns"
+fi
+
+if [[ -f "$TP/NOTICE" ]]; then
+  cp "$TP/NOTICE" "$RES_TP/NOTICE"
+fi
+
+for model_dir in realcugan-coreml realesrgan-coreml animevideo-coreml; do
+  mkdir -p "$RES_TP/$model_dir"
+  cp -R "$TP/$model_dir/." "$RES_TP/$model_dir/"
+done
+
+cat > "$CONTENTS_DIR/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>zh_CN</string>
+    <key>CFBundleExecutable</key>
+    <string>PureComic</string>
+    <key>CFBundleIconFile</key>
+    <string>AppIcon</string>
+    <key>CFBundleIdentifier</key>
+    <string>app.comic.enhance</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>PureComic</string>
+    <key>CFBundlePackageType</key>
+    <string>APPL</string>
+    <key>CFBundleShortVersionString</key>
+    <string>${VERSION}</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSMinimumSystemVersion</key>
+    <string>14.0</string>
+    <key>DTSDKName</key>
+    <string>macosx${SDK_VER}</string>
+    <key>NSHighResolutionCapable</key>
+    <true/>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key>
+            <string>Comic Archive / Ebook</string>
+            <key>CFBundleTypeRole</key>
+            <string>Viewer</string>
+            <key>LSHandlerRank</key>
+            <string>Alternate</string>
+            <key>CFBundleTypeExtensions</key>
+            <array>
+                <string>cbz</string>
+                <string>cbr</string>
+                <string>cb7</string>
+                <string>zip</string>
+                <string>rar</string>
+                <string>7z</string>
+                <string>epub</string>
+                <string>mobi</string>
+                <string>azw</string>
+                <string>azw3</string>
+                <string>pdf</string>
+            </array>
+        </dict>
+    </array>
+</dict>
+</plist>
+PLIST
+
+plutil -lint "$CONTENTS_DIR/Info.plist"
+
+echo "==> [5/6] Signing $APP_DIR (identity: ${CODESIGN_IDENTITY:--})..."
+codesign --force --deep --sign "${CODESIGN_IDENTITY:--}" "$APP_DIR"
+codesign --verify --deep --strict "$APP_DIR"
+
+if [[ "$APP_ONLY" == "false" ]]; then
+  DMG_PATH="$DIST_DIR/PureComic-${VERSION}-macos-${ARCH}.dmg"
+  STAGING="$(mktemp -d)"
+  trap 'rm -rf "$STAGING"' EXIT
+  cp -R "$APP_DIR" "$STAGING/PureComic.app"
+  ln -s /Applications "$STAGING/Applications"
+  rm -f "$DMG_PATH"
+  echo "==> [6/6] Creating DMG: $DMG_PATH..."
+  hdiutil create -volname "PureComic" -srcfolder "$STAGING" -ov -format UDZO "$DMG_PATH"
+fi
+
+# Prevent duplicate Launchpad entries from build-product .app
+LSREG="/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
+if [[ -x "$LSREG" ]]; then
+  "$LSREG" -u "$APP_DIR" >/dev/null 2>&1 || true
+fi
+
+if [[ "$APP_ONLY" == "false" ]]; then
+  rm -rf "$APP_DIR"
+fi
+
+echo
+echo "==> Done:"
+ls -lh "$DIST_DIR"

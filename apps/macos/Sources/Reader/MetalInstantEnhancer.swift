@@ -1,0 +1,213 @@
+import AppKit
+import CoreGraphics
+import Foundation
+import Metal
+
+/// Hardware-accelerated (~5-15ms) Metal compute shader providing an instant
+/// contrast-adaptive line-art sharpening & deblur preview while full Core ML
+/// super-resolution runs asynchronously in the background.
+public final class MetalInstantEnhancer: @unchecked Sendable {
+    public static let shared = MetalInstantEnhancer()
+
+    private let device: MTLDevice?
+    private let queue: MTLCommandQueue?
+    private let pipeline: MTLComputePipelineState?
+
+    private static let shaderSource = """
+    #include <metal_stdlib>
+    using namespace metal;
+
+    inline float luma601(float3 c) {
+        return dot(c, float3(0.299f, 0.587f, 0.114f));
+    }
+
+    kernel void comic_instant_enhance(
+        texture2d<float, access::read> inTex [[texture(0)]],
+        texture2d<float, access::write> outTex [[texture(1)]],
+        uint2 gid [[thread_position_in_grid]]
+    ) {
+        uint w = inTex.get_width();
+        uint h = inTex.get_height();
+        if (gid.x >= w || gid.y >= h) {
+            return;
+        }
+
+        int x = int(gid.x);
+        int y = int(gid.y);
+        int xm1 = max(x - 1, 0);
+        int xp1 = min(x + 1, int(w) - 1);
+        int ym1 = max(y - 1, 0);
+        int yp1 = min(y + 1, int(h) - 1);
+
+        float4 c4 = inTex.read(gid);
+        float3 c  = c4.rgb;
+        float3 n  = inTex.read(uint2(x, ym1)).rgb;
+        float3 s  = inTex.read(uint2(x, yp1)).rgb;
+        float3 w3 = inTex.read(uint2(xm1, y)).rgb;
+        float3 e3 = inTex.read(uint2(xp1, y)).rgb;
+
+        float3 nw = inTex.read(uint2(xm1, ym1)).rgb;
+        float3 ne = inTex.read(uint2(xp1, ym1)).rgb;
+        float3 sw = inTex.read(uint2(xm1, yp1)).rgb;
+        float3 se = inTex.read(uint2(xp1, yp1)).rgb;
+
+        // FidelityFX CAS-style local min/max contrast-adaptive sharpening
+        float3 mnRGB = min(min(min(n, s), min(w3, e3)), c);
+        float3 mxRGB = max(max(max(n, s), max(w3, e3)), c);
+        float3 mnRGB2 = min(mnRGB, min(min(nw, ne), min(sw, se)));
+        float3 mxRGB2 = max(mxRGB, max(max(nw, ne), max(sw, se)));
+        mnRGB = (mnRGB + mnRGB2) * 0.5f;
+        mxRGB = (mxRGB + mxRGB2) * 0.5f;
+
+        float3 rcpMRGB = 1.0f / max(mxRGB, float3(1e-4f));
+        float3 ampRGB = saturate(min(mnRGB, 2.0f - mxRGB) * rcpMRGB);
+        ampRGB = sqrt(ampRGB);
+
+        // Strong enough to crisp scanned manga lines without ringing screentones
+        const float peak = -1.0f / mix(8.0f, 5.0f, 0.72f);
+        float3 wCAS = ampRGB * peak;
+        float3 rcpWeight = 1.0f / (1.0f + 4.0f * wCAS);
+
+        float3 sharpened = saturate((c + (n + s + w3 + e3) * wCAS) * rcpWeight);
+
+        // Gentle ink-edge micro-contrast boost while keeping pure white paper clean
+        float lc = luma601(c);
+        float lAvg = (luma601(n) + luma601(s) + luma601(w3) + luma601(e3)) * 0.25f;
+        float edgeDiff = lAvg - lc;
+        if (lc < 0.94f && edgeDiff > 0.025f) {
+            float inkBoost = clamp(edgeDiff * 0.38f, 0.0f, 0.10f);
+            sharpened = saturate(sharpened - inkBoost);
+        } else if (lc > 0.96f && abs(edgeDiff) < 0.015f) {
+            sharpened = mix(sharpened, float3(1.0f), 0.25f);
+        }
+
+        outTex.write(float4(sharpened, c4.a), gid);
+    }
+    """
+
+    private init() {
+        guard let dev = MTLCreateSystemDefaultDevice(),
+              let q = dev.makeCommandQueue(),
+              let lib = try? dev.makeLibrary(source: Self.shaderSource, options: nil),
+              let fn = lib.makeFunction(name: "comic_instant_enhance"),
+              let pso = try? dev.makeComputePipelineState(function: fn) else {
+            self.device = nil
+            self.queue = nil
+            self.pipeline = nil
+            return
+        }
+        self.device = dev
+        self.queue = q
+        self.pipeline = pso
+    }
+
+    public var isAvailable: Bool {
+        device != nil && queue != nil && pipeline != nil
+    }
+
+    /// Enhance a `CGImage` in-place dimensions via Metal compute (~5-15ms on Apple Silicon).
+    public func enhance(cgImage: CGImage) -> CGImage? {
+        guard let device, let queue, let pipeline else { return nil }
+        let width = cgImage.width
+        let height = cgImage.height
+        guard width > 0, height > 0 else { return nil }
+
+        let bytesPerRow = width * 4
+        let byteCount = bytesPerRow * height
+        let colorSpace = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let region = MTLRegionMake2D(0, 0, width, height)
+
+        return autoreleasepool {
+            let desc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            desc.storageMode = .shared
+            desc.usage = [.shaderRead]
+            guard let inTex = device.makeTexture(descriptor: desc) else { return nil }
+
+            // Scope temporary CPU RGBA buffer so it is freed immediately after upload
+            let uploaded: Bool = {
+                var rgba = [UInt8](repeating: 0, count: byteCount)
+                let drawn = rgba.withUnsafeMutableBytes { buf -> Bool in
+                    guard let base = buf.baseAddress,
+                          let ctx = CGContext(
+                              data: base,
+                              width: width,
+                              height: height,
+                              bitsPerComponent: 8,
+                              bytesPerRow: bytesPerRow,
+                              space: colorSpace,
+                              bitmapInfo: bitmapInfo
+                          ) else {
+                        return false
+                    }
+                    ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                    return true
+                }
+                guard drawn else { return false }
+                rgba.withUnsafeBytes { buf in
+                    if let base = buf.baseAddress {
+                        inTex.replace(region: region, mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
+                    }
+                }
+                return true
+            }()
+            guard uploaded else { return nil }
+
+            let outDesc = MTLTextureDescriptor.texture2DDescriptor(
+                pixelFormat: .rgba8Unorm,
+                width: width,
+                height: height,
+                mipmapped: false
+            )
+            outDesc.storageMode = .shared
+            outDesc.usage = [.shaderWrite]
+            guard let outTex = device.makeTexture(descriptor: outDesc) else { return nil }
+
+            guard let cmdBuf = queue.makeCommandBuffer(),
+                  let encoder = cmdBuf.makeComputeCommandEncoder() else {
+                return nil
+            }
+            encoder.setComputePipelineState(pipeline)
+            encoder.setTexture(inTex, index: 0)
+            encoder.setTexture(outTex, index: 1)
+
+            let tgW = min(16, pipeline.threadExecutionWidth)
+            let tgH = max(1, min(16, pipeline.maxTotalThreadsPerThreadgroup / tgW))
+            let threadsPerGroup = MTLSize(width: tgW, height: tgH, depth: 1)
+            let gridSize = MTLSize(width: width, height: height, depth: 1)
+            encoder.dispatchThreads(gridSize, threadsPerThreadgroup: threadsPerGroup)
+            encoder.endEncoding()
+
+            cmdBuf.commit()
+            cmdBuf.waitUntilCompleted()
+            guard cmdBuf.status == .completed else { return nil }
+
+            var outBytes = Data(count: byteCount)
+            outBytes.withUnsafeMutableBytes { buf in
+                if let base = buf.baseAddress {
+                    outTex.getBytes(base, bytesPerRow: bytesPerRow, from: region, mipmapLevel: 0)
+                }
+            }
+
+            guard let provider = CGDataProvider(data: outBytes as CFData) else { return nil }
+            return CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: bytesPerRow,
+                space: colorSpace,
+                bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+            )
+        }
+    }
+}

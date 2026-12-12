@@ -1,0 +1,150 @@
+import AppKit
+import DaemonClient
+import DesignSystem
+import SwiftUI
+
+public struct DiagnosticsView: View {
+    @Bindable var vm: EnhanceViewModel
+    let daemonPid: Int32?
+    let restartCount: Int
+
+    @State private var copiedFeedback = false
+
+    public init(vm: EnhanceViewModel, daemonPid: Int32?, restartCount: Int) {
+        self.vm = vm
+        self.daemonPid = daemonPid
+        self.restartCount = restartCount
+    }
+
+    public var body: some View {
+        VStack(spacing: 0) {
+            healthStrip
+            Divider()
+
+            Form {
+                Section("运行态") {
+                    LabeledContent("守护进程 PID", value: daemonPid.map(String.init) ?? "未运行")
+                    LabeledContent("自动恢复次数", value: "\(restartCount)")
+                    if let report = vm.doctorReport {
+                        LabeledContent("核心版本", value: report.appVersion)
+                        LabeledContent("系统平台", value: "\(report.os) / \(report.arch) (\(report.hostTarget))")
+                        LabeledContent("工作目录", value: report.workRoot)
+                        if let free = report.freeWorkBytes {
+                            LabeledContent("工作盘剩余", value: EnhanceFormatters.formatBytes(free))
+                        }
+                    }
+                }
+
+                if let report = vm.doctorReport {
+                    Section("超分引擎与硬件") {
+                        LabeledContent("默认引擎", value: report.engine.id)
+                        LabeledContent("详情", value: report.engine.detail)
+                        LabeledContent("并发线程", value: "\(report.enhanceMode) · -j \(report.waifu2xJobs)")
+                        LabeledContent("UnRAR 支持", value: report.unrarFound ? (report.unrarBinary ?? "已找到") : "未安装")
+                        ForEach(report.gpus) { gpu in
+                            LabeledContent("GPU #\(gpu.id)", value: gpu.name)
+                        }
+                    }
+                }
+
+                Section("诊断包导出") {
+                    HStack {
+                        Button("刷新诊断") {
+                            Task { await vm.refreshDoctor() }
+                        }
+                        .disabled(vm.isLoadingDoctor)
+
+                        Button("复制诊断摘要") {
+                            copySummary()
+                        }
+                        .disabled(vm.doctorReport == nil)
+
+                        if copiedFeedback {
+                            Text("已复制")
+                                .font(.caption)
+                                .foregroundStyle(.green)
+                        }
+
+                        Spacer()
+
+                        Button {
+                            Task { await vm.exportDiagnostics() }
+                        } label: {
+                            if vm.isExportingDiagnostics {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Text("导出诊断 ZIP")
+                            }
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(vm.isExportingDiagnostics)
+                    }
+
+                    if let zip = vm.lastExportPath {
+                        HStack {
+                            Text(zip)
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Button("在 Finder 中显示") {
+                                vm.revealInFinder(zip)
+                            }
+                        }
+                    }
+                }
+            }
+            .formStyle(.grouped)
+        }
+        .task {
+            await vm.refreshDoctor()
+        }
+    }
+
+    private var healthStrip: some View {
+        HStack(spacing: 12) {
+            StatusPill(
+                text: daemonPid.map { "Daemon #\($0)" } ?? "Daemon 离线",
+                tint: daemonPid != nil ? .green : .red
+            )
+            if let report = vm.doctorReport {
+                StatusPill(
+                    text: report.engine.available ? "Core ML 就绪" : "引擎异常",
+                    tint: report.engine.available ? .green : .red
+                )
+                StatusPill(
+                    text: "\(report.gpus.count) GPU",
+                    tint: report.gpus.isEmpty ? .orange : .blue
+                )
+                StatusPill(
+                    text: report.unrarFound ? "UnRAR 就绪" : "无 UnRAR",
+                    tint: report.unrarFound ? .green : .orange
+                )
+            }
+            Spacer()
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+
+    private func copySummary() {
+        guard let report = vm.doctorReport else { return }
+        let summary = """
+        PureComic Diagnostics (\(report.timestamp))
+        Version: \(report.appVersion) | \(report.os)/\(report.arch) (\(report.hostTarget))
+        Daemon PID: \(daemonPid.map(String.init) ?? "none") | Restarts: \(restartCount)
+        Engine: \(report.engine.id) (available=\(report.engine.available)) - \(report.engine.detail)
+        GPUs: \(report.gpus.map(\.name).joined(separator: ", "))
+        UnRAR: \(report.unrarFound)
+        WorkRoot: \(report.workRoot)
+        """
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(summary, forType: .string)
+        copiedFeedback = true
+        Task {
+            try? await Task.sleep(for: .seconds(2))
+            copiedFeedback = false
+        }
+    }
+}

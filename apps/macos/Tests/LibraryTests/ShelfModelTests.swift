@@ -1,0 +1,160 @@
+import DaemonClient
+import Foundation
+import Library
+import Testing
+
+private func makeEntry(
+    id: String,
+    title: String,
+    path: String? = nil,
+    pageCount: UInt32 = 20,
+    lastReadPage: UInt32 = 0,
+    addedAt: String = "2026-01-01T00:00:00Z",
+    lastOpenedAt: String? = nil,
+    missing: Bool = false,
+    outputPath: String? = nil
+) -> LibraryEntry {
+    LibraryEntry(
+        id: id,
+        path: path ?? "/tmp/comics/\(id).cbz",
+        kind: "cbz",
+        title: title,
+        pageCount: pageCount,
+        coverPath: nil,
+        coverLen: nil,
+        coverMtime: nil,
+        lastReadPage: lastReadPage,
+        addedAt: addedAt,
+        lastOpenedAt: lastOpenedAt,
+        jobId: nil,
+        enhanceState: "none",
+        outputPath: outputPath,
+        missing: missing
+    )
+}
+
+@Suite("ShelfModel Tests")
+struct ShelfModelTests {
+    @Test("Collection grouping deduplicates entries and matches search")
+    func collectionGroupingAndSearch() {
+        let e1 = makeEntry(id: "e1", title: "Vol 1", path: "/comics/onepiece/v1.cbz")
+        let e2 = makeEntry(id: "e2", title: "Vol 2", path: "/comics/onepiece/v2.cbz")
+        let e3 = makeEntry(id: "e3", title: "Standalone", path: "/comics/standalone.cbz")
+        let col = LibraryCollection(id: "c1", title: "One Piece", entryIds: ["e1", "e2"], coverEntryId: "e2")
+
+        let all = ShelfModel.buildShelf(
+            entries: [e1, e2, e3],
+            collections: [col],
+            query: "",
+            filter: .all,
+            sort: .title
+        )
+        #expect(all.count == 2)
+
+        let matchedByVolume = ShelfModel.buildShelf(
+            entries: [e1, e2, e3],
+            collections: [col],
+            query: "Vol 2",
+            filter: .all,
+            sort: .title
+        )
+        #expect(matchedByVolume.count == 1)
+        if case .collection(let matchedCol, let vols) = matchedByVolume[0] {
+            #expect(matchedCol.id == "c1")
+            #expect(ShelfModel.coverVolume(collection: matchedCol, volumes: vols)?.id == "e2")
+        } else {
+            Issue.record("Expected collection match")
+        }
+    }
+
+    @Test("Book and collection status filters and continueVolume")
+    func statusAndContinueVolume() {
+        let unread = makeEntry(id: "u", title: "Unread", pageCount: 10, lastReadPage: 0)
+        let reading = makeEntry(id: "r", title: "Reading", pageCount: 10, lastReadPage: 4, lastOpenedAt: "2026-02-01T00:00:00Z")
+        let finished = makeEntry(id: "f", title: "Finished", pageCount: 10, lastReadPage: 9)
+        let missing = makeEntry(id: "m", title: "Missing", pageCount: 10, lastReadPage: 5, lastOpenedAt: "2026-03-01T00:00:00Z", missing: true)
+
+        #expect(ShelfModel.bookStatus(entry: unread, page: unread.lastReadPage) == .unread)
+        #expect(ShelfModel.bookStatus(entry: reading, page: reading.lastReadPage) == .reading)
+        #expect(ShelfModel.bookStatus(entry: finished, page: finished.lastReadPage) == .finished)
+        #expect(ShelfModel.bookStatus(entry: missing, page: missing.lastReadPage) == .missing)
+
+        #expect(ShelfModel.collectionStatus(volumes: [unread, finished], progressOf: \.lastReadPage) == .reading)
+
+        // continueVolume skips missing volumes even if missing has newer timestamp
+        let target = ShelfModel.continueVolume(volumes: [unread, reading, missing])
+        #expect(target?.id == "r")
+    }
+
+    @Test("Sort modes recent, added, title, progress")
+    func sortModes() {
+        let a = makeEntry(id: "a", title: "Alpha", pageCount: 10, lastReadPage: 2, addedAt: "2026-01-01T00:00:00Z", lastOpenedAt: "2026-01-10T00:00:00Z")
+        let b = makeEntry(id: "b", title: "Beta", pageCount: 10, lastReadPage: 8, addedAt: "2026-01-05T00:00:00Z", lastOpenedAt: "2026-01-06T00:00:00Z")
+
+        let byRecent = ShelfModel.buildShelf(entries: [a, b], collections: [], query: "", filter: .all, sort: .recent)
+        #expect(byRecent.first?.id == "book:a")
+
+        let byAdded = ShelfModel.buildShelf(entries: [a, b], collections: [], query: "", filter: .all, sort: .added)
+        #expect(byAdded.first?.id == "book:b")
+
+        let byTitle = ShelfModel.buildShelf(entries: [b, a], collections: [], query: "", filter: .all, sort: .title)
+        #expect(byTitle.first?.id == "book:a")
+
+        let byProgress = ShelfModel.buildShelf(entries: [a, b], collections: [], query: "", filter: .all, sort: .progress)
+        #expect(byProgress.first?.id == "book:b")
+    }
+
+    @Test("ImportModalState progress flags and fraction clamping")
+    func importModalStateHelpers() {
+        let scanning = ImportModalState(phase: .scanning, title: "扫描中", subtitle: "folder", completed: 0, total: 0)
+        #expect(scanning.isInProgress)
+        #expect(scanning.isIndeterminate)
+        #expect(scanning.fraction == 0)
+
+        let single = ImportModalState(phase: .importing, title: "导入中", subtitle: "book.cbz", completed: 0, total: 1)
+        #expect(single.isInProgress)
+        #expect(single.isIndeterminate)
+
+        let batchStart = ImportModalState(phase: .importing, title: "批量", subtitle: "a.cbz", completed: 0, total: 4)
+        #expect(!batchStart.isIndeterminate)
+        #expect(batchStart.fraction == 0)
+
+        let batchMid = ImportModalState(phase: .importing, title: "批量", subtitle: "b.cbz", completed: 2, total: 4)
+        #expect(batchMid.fraction == 0.5)
+
+        let clamped = ImportModalState(phase: .importing, title: "批量", subtitle: "c.cbz", completed: 10, total: 4)
+        #expect(clamped.fraction == 1.0)
+
+        let done = ImportModalState(phase: .success, title: "完成", subtitle: "ok", completed: 4, total: 4)
+        #expect(!done.isInProgress)
+    }
+
+    @Test("ShelfModel.computeCollectionReorder computes target order and adjacent steps")
+    func collectionReorder() {
+        let down = ShelfModel.computeCollectionReorder(
+            ids: ["a", "b", "c", "d"],
+            fromOffsets: IndexSet(integer: 0),
+            toOffset: 3
+        )
+        #expect(down.updated == ["b", "c", "a", "d"])
+        #expect(down.steps.count == 2)
+        #expect(down.steps.allSatisfy { $0.entryId == "a" && $0.delta == 1 })
+
+        let up = ShelfModel.computeCollectionReorder(
+            ids: ["a", "b", "c", "d"],
+            fromOffsets: IndexSet(integer: 3),
+            toOffset: 1
+        )
+        #expect(up.updated == ["a", "d", "b", "c"])
+        #expect(up.steps.count == 2)
+        #expect(up.steps.allSatisfy { $0.entryId == "d" && $0.delta == -1 })
+
+        let noop = ShelfModel.computeCollectionReorder(
+            ids: ["a", "b", "c"],
+            fromOffsets: IndexSet(integer: 1),
+            toOffset: 1
+        )
+        #expect(noop.updated == ["a", "b", "c"])
+        #expect(noop.steps.isEmpty)
+    }
+}

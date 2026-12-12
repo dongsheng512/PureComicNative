@@ -1,0 +1,89 @@
+# Rust
+/target
+**/target/
+**/*.rs.bk
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+
+# App runtime / workdirs
+.jobs/
+workdir/
+*.log
+prev-out/
+diag/
+
+# Release artifacts
+*.dmg
+*.app
+*.AppImage
+*.msi
+*.exe
+*.deb
+*.rpm
+
+# Engine binaries & caches (download via scripts/fetch-*.sh)
+third_party/.cache/
+third_party/waifu2x-coreml/*.mlmodel
+third_party/waifu2x-coreml/*.mlmodelc/
+third_party/realesrgan-coreml/*.mlmodel
+third_party/realesrgan-coreml/*.mlmodelc/
+third_party/realcugan-coreml/*.mlpackage/
+third_party/realcugan-coreml/*.mlmodelc/
+third_party/animevideo-coreml/*.mlpackage/
+third_party/animevideo-coreml/*.mlmodelc/
+third_party/ncnn-vulkan/.cache/
+third_party/ncnn-vulkan/waifu2x-ncnn-vulkan/bin/
+third_party/ncnn-vulkan/realcugan-ncnn-vulkan/bin/
+third_party/ncnn-vulkan/realcugan-ncnn-vulkan/models-*/
+third_party/ncnn-vulkan/models-cunet/**
+# leftover pre-v0.4.0 layout (do not commit if a local copy remains)
+third_party/waifu2x-ncnn-vulkan/bin/
+third_party/realcugan-ncnn-vulkan/bin/
+third_party/realcugan-ncnn-vulkan/models-*/
+third_party/models-cunet/**
+!third_party/ncnn-vulkan/.gitkeep
+!third_party/ncnn-vulkan/models-cunet/.gitkeep
+!third_party/ncnn-vulkan/waifu2x-ncnn-vulkan/.gitkeep
+!third_party/ncnn-vulkan/realcugan-ncnn-vulkan/.gitkeep
+!third_party/waifu2x-coreml/.gitkeep
+!third_party/realesrgan-coreml/.gitkeep
+!third_party/realcugan-coreml/.gitkeep
+!third_party/animevideo-coreml/.gitkeep
+
+# Keep pin metadata & notices tracked
+!third_party/NOTICE
+!third_party/ncnn-vulkan/NOTICE
+!third_party/ncnn-vulkan/checksums.sha256
+!third_party/ncnn-vulkan/waifu2x.pin.json
+!third_party/ncnn-vulkan/realcugan.pin.json
+
+# Env / secrets
+.env
+.env.*
+!.env.example
+
+# Working notes (local only, not part of releases)
+docs/
+FIX_PLAN.md
+FIX_PLAN_*.md
+pic/
+
+# UI tooling artifacts
+.mimosa/
+.workbuddy/
+
+# Python
+__pycache__/
+third_party/realcugan-coreml/.cache-zip/
+ROADMAP.md
+/icon-preview/
+
+# Native macOS build & dist
+dist-native/
+apps/macos/.build/

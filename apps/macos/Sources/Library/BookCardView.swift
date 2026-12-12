@@ -1,0 +1,251 @@
+import DaemonClient
+import DesignSystem
+import SwiftUI
+
+struct BookCardView: View {
+    let entry: LibraryEntry
+    let collections: [LibraryCollection]
+    let isSelectionMode: Bool
+    let isSelected: Bool
+    let onOpen: () -> Void
+    let onEnhance: (() -> Void)?
+    let onToggleSelect: () -> Void
+    let onRevealInFinder: () -> Void
+    let onCreateCollection: () -> Void
+    let onAddToCollection: (String) -> Void
+    let onRemove: () -> Void
+
+    @State private var isHovering = false
+
+    init(
+        entry: LibraryEntry,
+        collections: [LibraryCollection],
+        isSelectionMode: Bool,
+        isSelected: Bool,
+        onOpen: @escaping () -> Void,
+        onEnhance: (() -> Void)? = nil,
+        onToggleSelect: @escaping () -> Void,
+        onRevealInFinder: @escaping () -> Void,
+        onCreateCollection: @escaping () -> Void,
+        onAddToCollection: @escaping (String) -> Void,
+        onRemove: @escaping () -> Void
+    ) {
+        self.entry = entry
+        self.collections = collections
+        self.isSelectionMode = isSelectionMode
+        self.isSelected = isSelected
+        self.onOpen = onOpen
+        self.onEnhance = onEnhance
+        self.onToggleSelect = onToggleSelect
+        self.onRevealInFinder = onRevealInFinder
+        self.onCreateCollection = onCreateCollection
+        self.onAddToCollection = onAddToCollection
+        self.onRemove = onRemove
+    }
+
+    private var status: BookStatus {
+        ShelfModel.bookStatus(entry: entry, page: entry.lastReadPage)
+    }
+
+    private var progress: Double {
+        guard entry.pageCount > 0 else { return 0 }
+        return min(1.0, Double(entry.lastReadPage + (entry.lastReadPage > 0 ? 1 : 0)) / Double(entry.pageCount))
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            ZStack {
+                AsyncCoverImage(
+                    path: entry.coverPath,
+                    coverLen: entry.coverLen,
+                    coverMtime: entry.coverMtime,
+                    maxPixelSize: 480,
+                    placeholderTitle: entry.title
+                )
+                .aspectRatio(AppDesign.coverAspectRatio, contentMode: .fit)
+                // Subtle left-edge book spine highlight
+                .overlay(alignment: .leading) {
+                    LinearGradient(
+                        colors: [Color.white.opacity(0.22), Color.clear],
+                        startPoint: .leading,
+                        endPoint: .trailing
+                    )
+                    .frame(width: 4)
+                }
+                // Sleek 3pt bottom-edge progress rail flush inside cover
+                .overlay(alignment: .bottom) {
+                    if progress > 0 && !entry.missing {
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle()
+                                    .fill(Color.black.opacity(0.35))
+                                Rectangle()
+                                    .fill(Color.accentColor)
+                                    .frame(width: geo.size.width * progress)
+                            }
+                        }
+                        .frame(height: AppDesign.progressBarHeight)
+                    }
+                }
+                .clipShape(RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous)
+                        .strokeBorder(
+                            isSelected ? Color.accentColor : Color.primary.opacity(0.09),
+                            lineWidth: isSelected ? 2.5 : 0.75
+                        )
+                )
+                .shadow(
+                    color: .black.opacity(isHovering ? 0.22 : 0.10),
+                    radius: isHovering ? 12 : 5,
+                    y: isHovering ? 6 : 2
+                )
+
+                // Top-right badge / hover menu
+                VStack {
+                    HStack {
+                        if entry.missing {
+                            Text("缺失")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.red.opacity(0.9), in: Capsule())
+                                .foregroundStyle(.white)
+                        } else if entry.pageCount == 0 {
+                            Text("已损坏")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.orange.opacity(0.92), in: Capsule())
+                                .foregroundStyle(.white)
+                        } else if entry.enhanceState == "done" {
+                            Text("已增强")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.green.opacity(0.88), in: Capsule())
+                                .foregroundStyle(.white)
+                        }
+                        Spacer()
+                        if isSelectionMode {
+                            if isSelected {
+                                ZStack {
+                                    Circle()
+                                        .fill(.white)
+                                        .frame(width: 20, height: 20)
+                                    Image(systemName: "checkmark.circle.fill")
+                                        .font(.system(size: 22))
+                                        .foregroundStyle(Color.accentColor)
+                                }
+                                .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                            } else {
+                                Circle()
+                                    .fill(Color.black.opacity(0.38))
+                                    .frame(width: 22, height: 22)
+                                    .overlay(
+                                        Circle()
+                                            .strokeBorder(.white, lineWidth: 1.75)
+                                    )
+                                    .shadow(color: .black.opacity(0.25), radius: 3, y: 1)
+                            }
+                        } else {
+                            Menu {
+                                menuItems
+                            } label: {
+                                Image(systemName: "ellipsis")
+                                    .font(.system(size: 13, weight: .bold))
+                                    .coverOverlayCircle(size: 28)
+                            }
+                            .menuStyle(.button)
+                            .buttonStyle(.plain)
+                            .menuIndicator(.hidden)
+                            .frame(width: 28, height: 28)
+                            .help("更多操作")
+                            .opacity(isHovering ? 1 : 0)
+                            .allowsHitTesting(isHovering)
+                        }
+                    }
+                    Spacer()
+                    if !isSelectionMode && !entry.missing && entry.pageCount > 0 {
+                        HStack {
+                            Spacer()
+                            Button(action: onOpen) {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: 13, weight: .semibold))
+                                    .offset(x: 1)
+                                    .coverOverlayCircle(size: 32)
+                            }
+                            .buttonStyle(.plain)
+                            .help("打开阅读")
+                            .opacity(isHovering ? 1 : 0)
+                            .allowsHitTesting(isHovering)
+                        }
+                        .padding(.bottom, progress > 0 ? 4 : 0)
+                    }
+                }
+                .padding(8)
+            }
+            .scaleEffect(isHovering && !isSelectionMode ? 1.016 : 1.0)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text(entry.title)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(2)
+                    .help(entry.title)
+
+                HStack(spacing: 4) {
+                    Text(entry.kind.uppercased())
+                    Text("·")
+                    Text("\(entry.pageCount) 页")
+                    if status == .reading {
+                        Text("· \(entry.lastReadPage + 1)/\(entry.pageCount)")
+                            .foregroundStyle(Color.accentColor)
+                    } else if status == .finished {
+                        Text("· 已读完")
+                    }
+                }
+                .font(.system(size: 11))
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+            }
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering in
+            withAnimation(.easeOut(duration: 0.15)) {
+                isHovering = hovering
+            }
+        }
+        .onTapGesture {
+            if isSelectionMode {
+                onToggleSelect()
+            } else {
+                onOpen()
+            }
+        }
+        .contextMenu {
+            menuItems
+        }
+    }
+
+    @ViewBuilder
+    private var menuItems: some View {
+        Button("打开阅读", action: onOpen)
+        if let onEnhance, !entry.missing && entry.pageCount > 0 {
+            Button("整本增强…", action: onEnhance)
+        }
+        Button("在 Finder 中显示", action: onRevealInFinder)
+        Divider()
+        Button("新建合集...", action: onCreateCollection)
+        if !collections.isEmpty {
+            Menu("添加到合集") {
+                ForEach(collections) { col in
+                    Button(col.title) {
+                        onAddToCollection(col.id)
+                    }
+                }
+            }
+        }
+        Divider()
+        Button("从书库移除", role: .destructive, action: onRemove)
+    }
+}

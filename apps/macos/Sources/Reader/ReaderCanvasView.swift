@@ -1,0 +1,552 @@
+import AppKit
+import QuartzCore
+import SwiftUI
+
+public enum ReaderCanvasMath {
+    public static func targetDecodeMaxPixel(
+        viewportMaxPixel: CGFloat,
+        zoomScale: CGFloat,
+        isEnhanced: Bool
+    ) -> CGFloat {
+        let floorPx: CGFloat = isEnhanced ? 2400 : 1800
+        let desired = viewportMaxPixel * max(1.0, zoomScale) * 1.15
+        return min(6144, max(floorPx, desired))
+    }
+
+    public static func clampedPanOffset(
+        _ offset: CGPoint,
+        contentSize: CGSize,
+        viewportSize: CGSize
+    ) -> CGPoint {
+        let maxX = max(0, (contentSize.width - viewportSize.width) / 2)
+        let maxY = max(0, (contentSize.height - viewportSize.height) / 2)
+        return CGPoint(
+            x: min(maxX, max(-maxX, offset.x)),
+            y: min(maxY, max(-maxY, offset.y))
+        )
+    }
+
+    public static func doubleClickZoomPan(
+        clickPoint: CGPoint,
+        viewportSize: CGSize,
+        baseContentSize: CGSize,
+        targetZoom: CGFloat
+    ) -> CGPoint {
+        let offsetX = clickPoint.x - viewportSize.width / 2
+        let offsetY = clickPoint.y - viewportSize.height / 2
+        let raw = CGPoint(
+            x: -offsetX * (targetZoom - 1) * 0.75,
+            y: -offsetY * (targetZoom - 1) * 0.75
+        )
+        let zoomedSize = CGSize(
+            width: baseContentSize.width * targetZoom,
+            height: baseContentSize.height * targetZoom
+        )
+        return clampedPanOffset(raw, contentSize: zoomedSize, viewportSize: viewportSize)
+    }
+}
+
+public struct ReaderCanvasView: NSViewRepresentable {
+    public let images: [NSImage]
+    public let direction: ReadDirection
+    public let bgColor: NSColor
+    public let displayStyle: ReaderDisplayStyle
+    public let isDarkCanvas: Bool
+    public let isFullScreen: Bool
+    public let zoomScale: CGFloat
+    public let onTurnVisual: (_ left: Bool) -> Void
+    public let onToggleChrome: () -> Void
+    public let onZoomChange: (_ scale: CGFloat) -> Void
+    public let onViewportChange: (_ maxPixelSize: CGFloat) -> Void
+    public let onCompareOriginalChange: (_ comparing: Bool) -> Void
+    public let onWindowAvailable: (_ window: NSWindow?) -> Void
+
+    public init(
+        images: [NSImage],
+        direction: ReadDirection,
+        bgColor: NSColor,
+        displayStyle: ReaderDisplayStyle = .native,
+        isDarkCanvas: Bool = true,
+        isFullScreen: Bool = false,
+        zoomScale: CGFloat,
+        onTurnVisual: @escaping (_ left: Bool) -> Void,
+        onToggleChrome: @escaping () -> Void,
+        onZoomChange: @escaping (_ scale: CGFloat) -> Void,
+        onViewportChange: @escaping (_ maxPixelSize: CGFloat) -> Void,
+        onCompareOriginalChange: @escaping (_ comparing: Bool) -> Void = { _ in },
+        onWindowAvailable: @escaping (_ window: NSWindow?) -> Void
+    ) {
+        self.images = images
+        self.direction = direction
+        self.bgColor = bgColor
+        self.displayStyle = displayStyle
+        self.isDarkCanvas = isDarkCanvas
+        self.isFullScreen = isFullScreen
+        self.zoomScale = zoomScale
+        self.onTurnVisual = onTurnVisual
+        self.onToggleChrome = onToggleChrome
+        self.onZoomChange = onZoomChange
+        self.onViewportChange = onViewportChange
+        self.onCompareOriginalChange = onCompareOriginalChange
+        self.onWindowAvailable = onWindowAvailable
+    }
+
+    public func makeNSView(context: Context) -> ReaderCanvasNSView {
+        let view = ReaderCanvasNSView()
+        sync(view)
+        return view
+    }
+
+    public func updateNSView(_ nsView: ReaderCanvasNSView, context: Context) {
+        sync(nsView)
+    }
+
+    public static func dismantleNSView(_ nsView: ReaderCanvasNSView, coordinator: ()) {
+        nsView.window?.backgroundColor = .windowBackgroundColor
+    }
+
+    private func sync(_ view: ReaderCanvasNSView) {
+        let prevZoom = view.zoomScale
+        view.images = images
+        view.direction = direction
+        view.bgColor = bgColor
+        view.displayStyle = displayStyle
+        view.isDarkCanvas = isDarkCanvas
+        view.isFullScreen = isFullScreen
+        view.zoomScale = zoomScale
+        view.onTurnVisual = onTurnVisual
+        view.onToggleChrome = onToggleChrome
+        view.onZoomChange = onZoomChange
+        view.onViewportChange = onViewportChange
+        view.onCompareOriginalChange = onCompareOriginalChange
+        view.onWindowAvailable = onWindowAvailable
+        view.window?.backgroundColor = bgColor
+        if abs(prevZoom - zoomScale) > 0.01 {
+            view.window?.invalidateCursorRects(for: view)
+        }
+        view.layoutCanvasLayers()
+    }
+}
+
+@MainActor
+public final class ReaderCanvasNSView: NSView {
+    public var images: [NSImage] = []
+    public var direction: ReadDirection = .ltr
+    public var bgColor: NSColor = .black
+    public var displayStyle: ReaderDisplayStyle = .native
+    public var isDarkCanvas: Bool = true
+    public var isFullScreen: Bool = false
+    public var zoomScale: CGFloat = 1.0 {
+        didSet {
+            if zoomScale <= 1.01 {
+                panOffset = .zero
+            } else {
+                panOffset = clampedPan(panOffset)
+            }
+        }
+    }
+
+    public var onTurnVisual: ((_ left: Bool) -> Void)?
+    public var onToggleChrome: (() -> Void)?
+    public var onZoomChange: ((_ scale: CGFloat) -> Void)?
+    public var onViewportChange: ((_ maxPixelSize: CGFloat) -> Void)?
+    public var onCompareOriginalChange: ((_ comparing: Bool) -> Void)?
+    public var onWindowAvailable: ((_ window: NSWindow?) -> Void)?
+
+    private var swipeState = TrackpadSwipeState()
+    private var panOffset: CGPoint = .zero
+    private var isDraggingPan = false
+    private var lastReportedMaxPx: CGFloat = 0
+    private var lastBaseSpreadSize: CGSize = .zero
+    private var lastDrawnSpreadSize: CGSize = .zero
+    nonisolated(unsafe) private var keyMonitor: Any?
+
+    private let shadowLayer = CALayer()
+    private let spreadClipLayer = CALayer()
+    private let pageLayers: [CALayer] = [CALayer(), CALayer()]
+    private let spineGradientLayer = CAGradientLayer()
+    private let spineLineLayer = CALayer()
+    private let borderLayer = CALayer()
+    private var lastAssignedCGImageIds: [ObjectIdentifier?] = [nil, nil]
+
+    public override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        setupLayers()
+    }
+
+    public required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        setupLayers()
+    }
+
+    private func setupLayers() {
+        wantsLayer = true
+        layerContentsRedrawPolicy = .duringViewResize
+
+        let root = layer ?? CALayer()
+        if layer == nil {
+            layer = root
+        }
+
+        shadowLayer.backgroundColor = NSColor.white.cgColor
+        root.addSublayer(shadowLayer)
+
+        spreadClipLayer.masksToBounds = true
+        root.addSublayer(spreadClipLayer)
+
+        for pLayer in pageLayers {
+            pLayer.contentsGravity = .resize
+            pLayer.minificationFilter = .trilinear
+            pLayer.magnificationFilter = .linear
+            pLayer.isHidden = true
+            spreadClipLayer.addSublayer(pLayer)
+        }
+
+        spineGradientLayer.startPoint = CGPoint(x: 0, y: 0.5)
+        spineGradientLayer.endPoint = CGPoint(x: 1, y: 0.5)
+        spineGradientLayer.colors = [
+            NSColor.clear.cgColor,
+            NSColor.black.withAlphaComponent(0.10).cgColor,
+            NSColor.clear.cgColor
+        ]
+        spineGradientLayer.isHidden = true
+        spreadClipLayer.addSublayer(spineGradientLayer)
+
+        spineLineLayer.backgroundColor = NSColor.black.withAlphaComponent(0.13).cgColor
+        spineLineLayer.isHidden = true
+        spreadClipLayer.addSublayer(spineLineLayer)
+
+        borderLayer.borderWidth = 0.5
+        borderLayer.borderColor = NSColor.black.withAlphaComponent(0.08).cgColor
+        borderLayer.isHidden = true
+        spreadClipLayer.addSublayer(borderLayer)
+    }
+
+    deinit {
+        if let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+        }
+    }
+
+    public override var acceptsFirstResponder: Bool { true }
+
+    public override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil, let monitor = keyMonitor {
+            NSEvent.removeMonitor(monitor)
+            keyMonitor = nil
+        }
+    }
+
+    public override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        onWindowAvailable?(window)
+        window?.backgroundColor = bgColor
+        reportViewportIfNeeded()
+        installKeyMonitorIfNeeded()
+        layoutCanvasLayers()
+    }
+
+    private func installKeyMonitorIfNeeded() {
+        guard window != nil, keyMonitor == nil else { return }
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            let mods = event.modifierFlags.intersection([.command, .control, .option])
+            guard mods.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "c" else {
+                return event
+            }
+            let isDown = event.type == .keyDown
+            let isRepeat = event.isARepeat
+            let handled = MainActor.assumeIsolated {
+                guard let self, self.window?.isKeyWindow == true else { return false }
+                if isDown {
+                    if !isRepeat {
+                        self.onCompareOriginalChange?(true)
+                    }
+                } else {
+                    self.onCompareOriginalChange?(false)
+                }
+                return true
+            }
+            return handled ? nil : event
+        }
+    }
+
+    public override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        reportViewportIfNeeded()
+        layoutCanvasLayers()
+    }
+
+    public override func resetCursorRects() {
+        super.resetCursorRects()
+        if zoomScale > 1.01 {
+            addCursorRect(bounds, cursor: isDraggingPan ? .closedHand : .openHand)
+        }
+    }
+
+    private func reportViewportIfNeeded() {
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let maxPx = max(bounds.width, bounds.height) * scale
+        guard maxPx > 0, abs(maxPx - lastReportedMaxPx) > 80 else { return }
+        lastReportedMaxPx = maxPx
+        onViewportChange?(maxPx)
+    }
+
+    private func clampedPan(_ offset: CGPoint) -> CGPoint {
+        guard lastDrawnSpreadSize.width > 0, lastDrawnSpreadSize.height > 0 else {
+            return offset
+        }
+        return ReaderCanvasMath.clampedPanOffset(
+            offset,
+            contentSize: lastDrawnSpreadSize,
+            viewportSize: bounds.size
+        )
+    }
+
+    public func layoutCanvasLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+
+        let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        layer?.backgroundColor = bgColor.cgColor
+        layer?.contentsScale = scale
+
+        guard !images.isEmpty, bounds.width > 0, bounds.height > 0 else {
+            shadowLayer.isHidden = true
+            spreadClipLayer.isHidden = true
+            for i in 0..<pageLayers.count {
+                pageLayers[i].isHidden = true
+                pageLayers[i].contents = nil
+                lastAssignedCGImageIds[i] = nil
+            }
+            return
+        }
+
+        let ordered: [NSImage]
+        if images.count >= 2 && direction == .rtl {
+            ordered = [images[1], images[0]]
+        } else {
+            ordered = Array(images.prefix(2))
+        }
+
+        let inset: CGFloat
+        switch displayStyle {
+        case .native:
+            inset = 0
+        case .book:
+            inset = (zoomScale > 1.02 || isFullScreen) ? 0 : 14
+        case .gallery:
+            inset = (zoomScale > 1.02 || isFullScreen) ? 0 : 20
+        }
+        let cornerRadius: CGFloat = (displayStyle == .gallery && zoomScale <= 1.02 && !isFullScreen) ? 6 : 0
+        let availableW = max(1, bounds.width - inset * 2)
+        let availableH = max(1, bounds.height - inset * 2)
+
+        // Equal-height normalization so double spreads meet seamlessly at zero gap.
+        let refH: CGFloat = 1000
+        let normalizedWidths = ordered.map { img -> CGFloat in
+            let w = max(1, img.size.width)
+            let h = max(1, img.size.height)
+            return (w / h) * refH
+        }
+        let totalNormW = normalizedWidths.reduce(0, +)
+        guard totalNormW > 0 else { return }
+
+        let baseFitScale = min(availableW / totalNormW, availableH / refH)
+        lastBaseSpreadSize = CGSize(width: totalNormW * baseFitScale, height: refH * baseFitScale)
+
+        let fitScale = baseFitScale * zoomScale
+        let drawnTotalW = totalNormW * fitScale
+        let drawnH = refH * fitScale
+        lastDrawnSpreadSize = CGSize(width: drawnTotalW, height: drawnH)
+
+        let effectivePan = (zoomScale > 1.01) ? clampedPan(panOffset) : .zero
+        let rawSpreadRect = NSRect(
+            x: (bounds.width - drawnTotalW) / 2 + effectivePan.x,
+            y: (bounds.height - drawnH) / 2 + effectivePan.y,
+            width: drawnTotalW,
+            height: drawnH
+        )
+        let spreadRect = backingAlignedRect(rawSpreadRect, options: .alignAllEdgesNearest)
+
+        if displayStyle != .native {
+            shadowLayer.isHidden = false
+            shadowLayer.frame = spreadRect
+            shadowLayer.cornerRadius = cornerRadius
+            shadowLayer.shadowColor = NSColor.black.cgColor
+            if displayStyle == .gallery {
+                shadowLayer.shadowOpacity = isDarkCanvas ? 0.50 : 0.16
+                shadowLayer.shadowRadius = isDarkCanvas ? 22 : 20
+                shadowLayer.shadowOffset = NSSize(width: 0, height: isDarkCanvas ? -5 : -4)
+            } else {
+                shadowLayer.shadowOpacity = isDarkCanvas ? 0.45 : 0.14
+                shadowLayer.shadowRadius = isDarkCanvas ? 18 : 14
+                shadowLayer.shadowOffset = NSSize(width: 0, height: isDarkCanvas ? -4 : -3)
+            }
+            let localRect = CGRect(origin: .zero, size: spreadRect.size)
+            shadowLayer.shadowPath = cornerRadius > 0
+                ? CGPath(roundedRect: localRect, cornerWidth: cornerRadius, cornerHeight: cornerRadius, transform: nil)
+                : CGPath(rect: localRect, transform: nil)
+        } else {
+            shadowLayer.isHidden = true
+        }
+
+        spreadClipLayer.isHidden = false
+        spreadClipLayer.frame = spreadRect
+        spreadClipLayer.cornerRadius = cornerRadius
+        spreadClipLayer.contentsScale = scale
+
+        var cursorX: CGFloat = 0
+        for idx in 0..<pageLayers.count {
+            let pLayer = pageLayers[idx]
+            if idx < ordered.count {
+                let img = ordered[idx]
+                let pageWidth = (idx == ordered.count - 1)
+                    ? (spreadRect.width - cursorX)
+                    : (normalizedWidths[idx] * fitScale)
+                let rawLocalRect = NSRect(
+                    x: spreadRect.minX + cursorX,
+                    y: spreadRect.minY,
+                    width: pageWidth,
+                    height: spreadRect.height
+                )
+                let aligned = backingAlignedRect(rawLocalRect, options: .alignAllEdgesNearest)
+                let localFrame = NSRect(
+                    x: aligned.minX - spreadRect.minX,
+                    y: 0,
+                    width: aligned.width,
+                    height: spreadRect.height
+                )
+                pLayer.isHidden = false
+                pLayer.frame = localFrame
+                pLayer.contentsScale = scale
+                if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    let objId = ObjectIdentifier(cg)
+                    if lastAssignedCGImageIds[idx] != objId {
+                        pLayer.contents = cg
+                        lastAssignedCGImageIds[idx] = objId
+                    }
+                } else if lastAssignedCGImageIds[idx] != ObjectIdentifier(img) {
+                    pLayer.contents = img
+                    lastAssignedCGImageIds[idx] = ObjectIdentifier(img)
+                }
+                cursorX += aligned.width
+            } else {
+                pLayer.isHidden = true
+                pLayer.contents = nil
+                lastAssignedCGImageIds[idx] = nil
+            }
+        }
+
+        if displayStyle == .book && ordered.count == 2 {
+            let seamX = normalizedWidths[0] * fitScale
+            let creaseW = min(22, spreadRect.height * 0.028)
+            spineGradientLayer.isHidden = false
+            spineGradientLayer.frame = CGRect(x: seamX - creaseW / 2, y: 0, width: creaseW, height: spreadRect.height)
+            spineLineLayer.isHidden = false
+            spineLineLayer.frame = CGRect(x: seamX - 0.25, y: 0, width: 0.5, height: spreadRect.height)
+        } else {
+            spineGradientLayer.isHidden = true
+            spineLineLayer.isHidden = true
+        }
+
+        if displayStyle != .native && !isDarkCanvas {
+            borderLayer.isHidden = false
+            borderLayer.frame = CGRect(origin: .zero, size: spreadRect.size)
+            borderLayer.cornerRadius = cornerRadius
+        } else {
+            borderLayer.isHidden = true
+        }
+    }
+
+    public override func scrollWheel(with event: NSEvent) {
+        if zoomScale > 1.01 {
+            panOffset = clampedPan(CGPoint(
+                x: panOffset.x + event.scrollingDeltaX,
+                y: panOffset.y - event.scrollingDeltaY
+            ))
+            layoutCanvasLayers()
+            return
+        }
+
+        let phase: TrackpadSwipeState.GesturePhase
+        switch event.phase {
+        case .began: phase = .began
+        case .changed: phase = .changed
+        case .ended: phase = .ended
+        case .cancelled: phase = .cancelled
+        default: phase = .none
+        }
+
+        let hasMomentum = event.momentumPhase != [] && event.momentumPhase != .ended && event.momentumPhase != .cancelled
+        if let dir = swipeState.handleScroll(
+            deltaX: event.scrollingDeltaX,
+            deltaY: event.scrollingDeltaY,
+            phase: phase,
+            hasMomentum: hasMomentum,
+            timestamp: event.timestamp,
+            direction: direction
+        ) {
+            onTurnVisual?(dir == (direction == .rtl ? 1 : -1))
+        }
+    }
+
+    public override func magnify(with event: NSEvent) {
+        let next = min(3.0, max(1.0, zoomScale * (1.0 + event.magnification)))
+        onZoomChange?(next)
+    }
+
+    public override func mouseDown(with event: NSEvent) {
+        if zoomScale > 1.01 {
+            isDraggingPan = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
+    public override func mouseDragged(with event: NSEvent) {
+        guard zoomScale > 1.01 else { return }
+        panOffset = clampedPan(CGPoint(
+            x: panOffset.x + event.deltaX,
+            y: panOffset.y - event.deltaY
+        ))
+        layoutCanvasLayers()
+    }
+
+    public override func mouseUp(with event: NSEvent) {
+        if isDraggingPan {
+            isDraggingPan = false
+            window?.invalidateCursorRects(for: self)
+        }
+        if event.clickCount == 2 {
+            if zoomScale > 1.05 {
+                panOffset = .zero
+                onZoomChange?(1.0)
+            } else {
+                let targetZoom: CGFloat = 1.8
+                let pt = convert(event.locationInWindow, from: nil)
+                let baseSize = (lastBaseSpreadSize.width > 0 && lastBaseSpreadSize.height > 0)
+                    ? lastBaseSpreadSize
+                    : bounds.size
+                panOffset = ReaderCanvasMath.doubleClickZoomPan(
+                    clickPoint: pt,
+                    viewportSize: bounds.size,
+                    baseContentSize: baseSize,
+                    targetZoom: targetZoom
+                )
+                onZoomChange?(targetZoom)
+            }
+            return
+        }
+        guard zoomScale <= 1.01, bounds.width > 0 else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let ratio = pt.x / bounds.width
+        if ratio < 0.30 {
+            onTurnVisual?(true)
+        } else if ratio > 0.70 {
+            onTurnVisual?(false)
+        } else {
+            onToggleChrome?()
+        }
+    }
+}

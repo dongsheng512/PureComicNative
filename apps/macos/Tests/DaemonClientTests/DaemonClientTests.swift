@@ -1,0 +1,117 @@
+import DaemonClient
+import Darwin
+import Foundation
+import Testing
+
+@Suite("DaemonClient Tests")
+struct DaemonClientTests {
+    @Test("Decode PingResult and LibraryIndex JSON")
+    func decodeProtocolDTOs() throws {
+        let pingJSON = Data(#"{"pong":true,"protocolVersion":1,"pid":4242}"#.utf8)
+        let ping = try JSONDecoder().decode(PingResult.self, from: pingJSON)
+        #expect(ping.pong == true)
+        #expect(ping.protocolVersion == 1)
+        #expect(ping.pid == 4242)
+
+        let libJSON = Data(#"{"entries":[],"collections":[]}"#.utf8)
+        let lib = try JSONDecoder().decode(LibraryIndex.self, from: libJSON)
+        #expect(lib.entries.isEmpty)
+        #expect(lib.collections.isEmpty)
+    }
+
+    @Test("Bundle identifier selects production vs dev work root")
+    func workRootSelection() {
+        let prod = DaemonClient.defaultWorkRootURL(bundleIdentifier: "app.comic.enhance").path
+        let dev = DaemonClient.defaultWorkRootURL(bundleIdentifier: "app.comic.enhance.dev").path
+        let nilId = DaemonClient.defaultWorkRootURL(bundleIdentifier: nil).path
+
+        #expect(prod.hasSuffix("/app.comic.enhance/work"))
+        #expect(dev.hasSuffix("/app.comic.enhance.dev/work"))
+        #expect(nilId.hasSuffix("/app.comic.enhance.dev/work"))
+    }
+
+    @Test("DaemonClient auto-restarts on SIGKILL and cleans up on stop")
+    func autoRestartAndZeroOrphan() async throws {
+        guard let binPath = ProcessInfo.processInfo.environment["PURECOMIC_DAEMON_BIN"],
+              !binPath.isEmpty else {
+            return
+        }
+
+        let tempWork = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-swift-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempWork, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempWork) }
+
+        let client = DaemonClient(
+            binaryURL: URL(fileURLWithPath: binPath),
+            workRoot: tempWork
+        )
+        try await client.start()
+
+        let firstPing = try await client.ping()
+        #expect(firstPing.pong == true)
+        let oldPid = firstPing.pid
+
+        // Kill daemon abruptly with SIGKILL
+        let killResult = Darwin.kill(oldPid, SIGKILL)
+        #expect(killResult == 0)
+
+        // Wait up to 3s for automatic restart
+        var newPid: Int32?
+        for _ in 0..<30 {
+            try await Task.sleep(for: .milliseconds(100))
+            if let pid = await client.currentPid(), pid != oldPid {
+                newPid = pid
+                break
+            }
+        }
+        let restartedPid = try #require(newPid)
+        #expect(restartedPid != oldPid)
+
+        let secondPing = try await client.ping()
+        #expect(secondPing.pong == true)
+        #expect(secondPing.pid == restartedPid)
+        #expect(await client.getRestartCount() >= 1)
+
+        // Stop client and verify process is gone (zero orphan)
+        await client.stop()
+        try await Task.sleep(for: .milliseconds(100))
+        let aliveCheck = Darwin.kill(restartedPid, 0)
+        #expect(aliveCheck != 0)
+    }
+
+    @Test("DaemonClient reads physical footprint and recycles when threshold exceeded")
+    func footprintAndIdleRecycle() async throws {
+        guard let binPath = ProcessInfo.processInfo.environment["PURECOMIC_DAEMON_BIN"],
+              !binPath.isEmpty else {
+            return
+        }
+
+        let tempWork = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-swift-recycle-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempWork, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempWork) }
+
+        let client = DaemonClient(
+            binaryURL: URL(fileURLWithPath: binPath),
+            workRoot: tempWork
+        )
+        try await client.start()
+
+        let ping1 = try await client.ping()
+        let footprint = await client.currentPhysicalFootprintBytes()
+        #expect((footprint ?? 0) > 0)
+
+        let skipped = await client.recycleIfIdleAndBloated(thresholdBytes: UInt64.max)
+        #expect(skipped == false)
+        #expect(await client.currentPid() == ping1.pid)
+
+        let recycled = await client.recycleIfIdleAndBloated(thresholdBytes: 1)
+        #expect(recycled == true)
+
+        let ping2 = try await client.ping()
+        #expect(ping2.pid != ping1.pid)
+
+        await client.stop()
+    }
+}
