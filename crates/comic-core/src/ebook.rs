@@ -400,9 +400,21 @@ pub fn extract_epub_page(source: &Path, entry_name: &str, dest_png: &Path) -> Ap
 
 // --------------- MOBI / AZW / AZW3 ---------------
 
-/// List synthetic page names and extract-ready indices for MOBI images.
-pub fn list_mobi_images(path: &Path) -> AppResult<(Vec<String>, Vec<Vec<u8>>)> {
-    let data = std::fs::read(path)?;
+pub const MAX_MOBI_FILE_BYTES: u64 = 1024 * 1024 * 1024;
+
+fn read_mobi_bounded(path: &Path) -> AppResult<Vec<u8>> {
+    let len = std::fs::metadata(path)?.len();
+    if len > MAX_MOBI_FILE_BYTES {
+        return Err(AppError::unsupported(format!(
+            "MOBI/AZW 文件过大 ({len} > {MAX_MOBI_FILE_BYTES} bytes)"
+        )));
+    }
+    Ok(std::fs::read(path)?)
+}
+
+/// List synthetic page names for MOBI images without cloning all image blobs.
+pub fn list_mobi_image_names(path: &Path) -> AppResult<Vec<String>> {
+    let data = read_mobi_bounded(path)?;
     let book = mobi::Mobi::new(data).map_err(|e| {
         AppError::unsupported(format!(
             "无法解析 MOBI/AZW（可能是加密或非标准 Kindle 格式）: {e}"
@@ -417,7 +429,6 @@ pub fn list_mobi_images(path: &Path) -> AppResult<(Vec<String>, Vec<Vec<u8>>)> {
     }
 
     let mut names = Vec::new();
-    let mut blobs = Vec::new();
     for (i, rec) in images.into_iter().enumerate() {
         let Some(img) = unwrap_kindle_image(rec.content) else {
             continue;
@@ -427,12 +438,47 @@ pub fn list_mobi_images(path: &Path) -> AppResult<(Vec<String>, Vec<Vec<u8>>)> {
             continue;
         }
         names.push(format!("mobi_page_{i:05}.{ext}"));
-        blobs.push(img.to_vec());
     }
     if names.is_empty() {
         return Err(AppError::unsupported("MOBI 图片记录无法识别为图像"));
     }
-    Ok((names, blobs))
+    Ok(names)
+}
+
+/// Borrow image slices directly from a parsed MOBI without cloning all image blobs.
+pub fn with_mobi_image_slices<T>(
+    path: &Path,
+    f: impl FnOnce(&[(String, &[u8])]) -> AppResult<T>,
+) -> AppResult<T> {
+    let data = read_mobi_bounded(path)?;
+    let book = mobi::Mobi::new(data).map_err(|e| {
+        AppError::unsupported(format!(
+            "无法解析 MOBI/AZW（可能是加密或非标准 Kindle 格式）: {e}"
+        ))
+    })?;
+
+    let images = book.image_records();
+    if images.is_empty() {
+        return Err(AppError::unsupported(
+            "该 MOBI/AZW 中未提取到图片（纯文字书或不支持的版本）",
+        ));
+    }
+
+    let mut slices: Vec<(String, &[u8])> = Vec::new();
+    for (i, rec) in images.into_iter().enumerate() {
+        let Some(img) = unwrap_kindle_image(rec.content) else {
+            continue;
+        };
+        let ext = sniff_image_ext(img).unwrap_or("bin");
+        if ext == "bin" {
+            continue;
+        }
+        slices.push((format!("mobi_page_{i:05}.{ext}"), img));
+    }
+    if slices.is_empty() {
+        return Err(AppError::unsupported("MOBI 图片记录无法识别为图像"));
+    }
+    f(&slices)
 }
 
 /// Kindle sometimes wraps JPEG/PNG in a `CRES` resource or a short PDB prefix.
@@ -482,7 +528,7 @@ fn valid_exth_offset(v: u32) -> Option<u32> {
 
 /// Cover bytes: EXTH cover/thumb first, never "largest page".
 pub fn mobi_cover_bytes(path: &Path) -> AppResult<Vec<u8>> {
-    let data = std::fs::read(path)?;
+    let data = read_mobi_bounded(path)?;
     let book = mobi::Mobi::new(data)
         .map_err(|e| AppError::unsupported(format!("无法解析 MOBI/AZW: {e}")))?;
     let first_raw = book.metadata.mobi.first_image_index;
@@ -668,12 +714,34 @@ pub(crate) fn evict_mobi_cache_blocking(cfg: &AppConfig, keep: Option<&Path>) ->
     evict_mobi_cache(cfg, keep)
 }
 
-/// 把整本书展开进 tmp 目录（调用方持有构建锁）。
+/// 把整本书展开进 tmp 目录（调用方持有构建锁），直接流式落盘避免重复整书 Vec 拷贝。
 fn build_mobi_cache_into(source: &Path, tmp: &Path) -> AppResult<()> {
     std::fs::create_dir_all(tmp)?;
-    let (_names, blobs) = list_mobi_images(source)?;
-    for (i, b) in blobs.iter().enumerate() {
-        std::fs::write(tmp.join(format!("{i:05}.img")), b)?;
+    let data = read_mobi_bounded(source)?;
+    let book = mobi::Mobi::new(data).map_err(|e| {
+        AppError::unsupported(format!(
+            "无法解析 MOBI/AZW（可能是加密或非标准 Kindle 格式）: {e}"
+        ))
+    })?;
+    let images = book.image_records();
+    if images.is_empty() {
+        return Err(AppError::unsupported(
+            "该 MOBI/AZW 中未提取到图片（纯文字书或不支持的版本）",
+        ));
+    }
+    let mut written = 0usize;
+    for rec in images {
+        let Some(img) = unwrap_kindle_image(rec.content) else {
+            continue;
+        };
+        let Some(_) = sniff_image_ext(img) else {
+            continue;
+        };
+        std::fs::write(tmp.join(format!("{written:05}.img")), img)?;
+        written += 1;
+    }
+    if written == 0 {
+        return Err(AppError::unsupported("MOBI 图片记录无法识别为图像"));
     }
     std::fs::write(tmp.join("meta.json"), "1")?;
     Ok(())

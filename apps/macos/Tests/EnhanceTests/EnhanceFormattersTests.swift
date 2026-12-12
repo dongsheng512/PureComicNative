@@ -84,4 +84,115 @@ struct EnhanceFormattersTests {
         #expect(!esrgan.supportsNoise)
         #expect(esrgan.clampedNoise(1) == nil)
     }
+
+    @MainActor
+    @Test("handleProgress terminal stages immediately update job state and clear active count")
+    func handleProgressTerminalStages() throws {
+        let vm = EnhanceViewModel(client: DaemonClient(allowMock: true))
+        let jobsJson = """
+        [
+          {"jobId":"j1","state":"finalizing","source":"/a.cbz","pagesDone":10,"pagesTotal":10,"stage":"repack","etaSec":2},
+          {"jobId":"j2","state":"running","source":"/b.cbz","pagesDone":3,"pagesTotal":10,"stage":"enhance","etaSec":15},
+          {"jobId":"j3","state":"running","source":"/c.cbz","pagesDone":1,"pagesTotal":10,"stage":"enhance","etaSec":20}
+        ]
+        """
+        vm.jobs = try JSONDecoder().decode([JobStatus].self, from: Data(jobsJson.utf8))
+        #expect(vm.activeJobCount == 3)
+
+        let evDone = try JSONDecoder().decode(
+            JobProgressEvent.self,
+            from: Data(#"{"jobId":"j1","stage":"done","pagesDone":10,"pagesTotal":10,"message":"打包完成"}"#.utf8)
+        )
+        let evFail = try JSONDecoder().decode(
+            JobProgressEvent.self,
+            from: Data(#"{"jobId":"j2","stage":"failed","pagesDone":3,"pagesTotal":10,"message":"失败"}"#.utf8)
+        )
+        let evCancel = try JSONDecoder().decode(
+            JobProgressEvent.self,
+            from: Data(#"{"jobId":"j3","stage":"cancelled","pagesDone":1,"pagesTotal":10}"#.utf8)
+        )
+
+        vm.handleProgress(evDone)
+        vm.handleProgress(evFail)
+        vm.handleProgress(evCancel)
+
+        #expect(vm.jobs[0].state == "completed")
+        #expect(vm.jobs[0].etaSec == nil)
+        #expect(vm.jobs[1].state == "failed")
+        #expect(vm.jobs[2].state == "cancelled")
+        #expect(vm.activeJobCount == 0)
+    }
+
+    @MainActor
+    @Test("prepareSource ignores stale slow validate/estimate response from previous source")
+    func prepareSourceIgnoresStaleSlowResponse() async throws {
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-enhance-gen-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let script = tempDir.appendingPathComponent("mock-daemon.py")
+        let py = """
+        #!/usr/bin/env python3
+        import json, sys, threading, time
+        print(json.dumps({"event":"daemon.ready","payload":{"protocolVersion":1,"pid":999}}), flush=True)
+        lock = threading.Lock()
+        def send(obj):
+            with lock:
+                print(json.dumps(obj), flush=True)
+        def handle(req):
+            rid = req["id"]
+            m = req["method"]
+            p = req.get("params") or {}
+            if m == "engine.list":
+                send({"id":rid,"result":[{"id":"realcugan-coreml","label":"Real-CUGAN","available":True,"detail":"","scales":[2],"models":[]}]})
+            elif m == "job.list":
+                send({"id":rid,"result":[]})
+            elif m == "job.probe_resume":
+                send({"id":rid,"result":{"jobId":"resume-1","pagesDone":0,"pagesTotal":7,"nextPage":1,"source":p.get("path",""),"message":"resume"}})
+            elif m == "engine.validate_source":
+                path = p.get("path","")
+                if "slow" in path:
+                    time.sleep(0.18)
+                    send({"id":rid,"result":{"kind":"cbz","pageCount":99,"hasComicInfo":False,"warnings":[],"pageNames":["001.png"]}})
+                else:
+                    send({"id":rid,"result":{"kind":"cbz","pageCount":7,"hasComicInfo":False,"warnings":[],"pageNames":["001.png"]}})
+            elif m == "engine.estimate_disk_usage":
+                path = p.get("path","")
+                if "slow" in path:
+                    time.sleep(0.18)
+                    send({"id":rid,"result":{"estimateBytes":9999,"outputBytes":999,"freeBytes":999999,"ok":True,"pageCount":99}})
+                else:
+                    send({"id":rid,"result":{"estimateBytes":777,"outputBytes":77,"freeBytes":999999,"ok":True,"pageCount":7}})
+            else:
+                send({"id":rid,"result":{"ok":True}})
+        for line in sys.stdin:
+            line = line.strip()
+            if not line: continue
+            req = json.loads(line)
+            threading.Thread(target=handle, args=(req,), daemon=True).start()
+        """
+        try Data(py.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+
+        let client = DaemonClient(binaryURL: script, workRoot: tempDir)
+        try await client.start()
+        let vm = EnhanceViewModel(client: client)
+        await vm.loadInitialStudioData()
+        #expect(vm.engines.count == 1)
+
+        let slowTask = Task {
+            await vm.prepareSource("/tmp/slow.cbz")
+        }
+        try await Task.sleep(for: .milliseconds(25))
+        await vm.prepareSource("/tmp/fast.cbz")
+        await slowTask.value
+        try await Task.sleep(for: .milliseconds(220))
+
+        #expect(vm.errorMessage == nil)
+        #expect(vm.sourcePath == "/tmp/fast.cbz")
+        #expect(vm.validation?.pageCount == 7)
+        #expect(vm.diskEstimate?.pageCount == 7)
+        await client.stop()
+    }
 }

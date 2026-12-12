@@ -522,24 +522,32 @@ impl JobManifest {
     }
 }
 
-fn output_artifact_ready(m: &JobManifest) -> Option<std::path::PathBuf> {
-    let path = crate::archive::expected_output_path(m);
-    let done_pages = m.stats.pages_done as usize;
-    let ready = match m.output.container {
+fn artifact_ready_for_job(
+    path: &Path,
+    container: OutputContainer,
+    done_pages: usize,
+    job_id: &str,
+) -> bool {
+    match container {
         OutputContainer::Folder => {
-            path.is_dir() && crate::archive::folder_export_complete(&path, done_pages)
+            path.is_dir() && crate::archive::folder_export_complete(path, done_pages, job_id)
         }
         OutputContainer::Cbz | OutputContainer::Zip => {
-            path.is_file() && crate::archive::zip_is_complete(&path, done_pages)
+            path.is_file() && crate::archive::zip_is_complete(path, done_pages, job_id)
         }
-    };
-    if ready {
-        return Some(path);
     }
+}
+
+fn output_artifact_ready(m: &JobManifest) -> Option<std::path::PathBuf> {
+    let done_pages = m.stats.pages_done as usize;
     if let Some(ref p) = m.output_path {
-        if p.is_file() || p.is_dir() {
+        if artifact_ready_for_job(p, m.output.container, done_pages, &m.job_id) {
             return Some(p.clone());
         }
+    }
+    let path = crate::archive::expected_output_path(m);
+    if artifact_ready_for_job(&path, m.output.container, done_pages, &m.job_id) {
+        return Some(path);
     }
     None
 }
@@ -939,10 +947,11 @@ mod tests {
         m.stats.pages_done = 1;
         m.stats.pages_total = 12;
         let dest = crate::archive::expected_output_path(&m);
-        // 完整写入一个合法 zip（1 个条目）
+        // 完整写入一个合法且带本任务归属标记的 zip（1 个条目）
         {
             let f = std::fs::File::create(&dest).unwrap();
             let mut w = ZipWriter::new(f);
+            w.set_comment(crate::archive::export_zip_comment(&m.job_id));
             w.start_file("00000.jpg", SimpleFileOptions::default())
                 .unwrap();
             w.write_all(&[1u8; 4096]).unwrap();
@@ -951,6 +960,43 @@ mod tests {
         assert!(heal_if_output_ready(&mut m));
         assert_eq!(m.state, JobState::Completed);
         assert!(m.output_path.is_some());
+    }
+
+    #[test]
+    fn heal_rejects_unowned_valid_cbz() {
+        use std::io::Write;
+        use zip::write::SimpleFileOptions;
+        use zip::ZipWriter;
+
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("dest");
+        std::fs::create_dir_all(&out_dir).unwrap();
+        let src = dir.path().join("book.cbz");
+        let _ = std::fs::write(&src, b"x");
+        let mut m = JobManifest::new(
+            src,
+            EnhanceOptions::default(),
+            OutputOptions {
+                dir: out_dir,
+                naming: "{stem}_x{scale}".into(),
+                ..Default::default()
+            },
+            dir.path().join("work"),
+        );
+        m.state = JobState::Finalizing;
+        m.stats.pages_done = 1;
+        m.stats.pages_total = 12;
+        let dest = crate::archive::expected_output_path(&m);
+        {
+            let f = std::fs::File::create(&dest).unwrap();
+            let mut w = ZipWriter::new(f);
+            w.start_file("00000.jpg", SimpleFileOptions::default())
+                .unwrap();
+            w.write_all(&[1u8; 4096]).unwrap();
+            w.finish().unwrap();
+        }
+        assert!(!heal_if_output_ready(&mut m));
+        assert_eq!(m.state, JobState::Finalizing);
     }
 
     #[test]

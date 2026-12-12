@@ -1,3 +1,4 @@
+import AppKit
 import CoreGraphics
 @testable import Reader
 import Testing
@@ -72,5 +73,41 @@ struct ReaderCanvasMathTests {
         #expect(ReaderNavigation.parseJumpPage("-3", totalPages: 50) == nil)
         #expect(ReaderNavigation.parseJumpPage("abc", totalPages: 50) == nil)
         #expect(ReaderNavigation.parseJumpPage("5", totalPages: 0) == nil)
+    }
+
+    @MainActor
+    @Test("Double-click zoom anchor is preserved across zoomScale update before layout")
+    func doubleClickZoomAnchorPreservedAcrossLayout() {
+        let view = ReaderCanvasNSView(frame: NSRect(x: 0, y: 0, width: 400, height: 400))
+        let img = NSImage(size: NSSize(width: 100, height: 100))
+        view.images = [img]
+        view.zoomScale = 1.0
+        view.layoutCanvasLayers()
+        #expect(view.currentPanOffsetForTesting == .zero)
+
+        let clickPt = CGPoint(x: 340, y: 320)
+        let targetZoom: CGFloat = 1.8
+        view.applyDoubleClickZoomAnchor(point: clickPt, targetZoom: targetZoom)
+        // Simulate SwiftUI updateNSView setting zoomScale before layoutCanvasLayers runs.
+        view.zoomScale = targetZoom
+        view.layoutCanvasLayers()
+
+        let expected = ReaderCanvasMath.doubleClickZoomPan(
+            clickPoint: clickPt,
+            viewportSize: CGSize(width: 400, height: 400),
+            baseContentSize: CGSize(width: 400, height: 400),
+            targetZoom: targetZoom
+        )
+        #expect(view.currentPanOffsetForTesting != .zero)
+        #expect(view.currentPanOffsetForTesting == expected)
+    }
+
+    @MainActor
+    @Test("ReaderKeyboardGuard identifies text input responders")
+    func keyboardGuardDetectsTextResponders() {
+        #expect(ReaderKeyboardGuard.isTextInputResponder(nil) == false)
+        #expect(ReaderKeyboardGuard.isTextInputResponder(NSView()) == false)
+        #expect(ReaderKeyboardGuard.isTextInputResponder(NSTextField()) == true)
+        #expect(ReaderKeyboardGuard.isTextInputResponder(NSTextView()) == true)
     }
 }

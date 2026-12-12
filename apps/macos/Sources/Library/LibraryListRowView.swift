@@ -73,10 +73,14 @@ struct LibraryListRowView: View {
             Spacer()
 
             HStack(spacing: 8) {
-                if entry.missing {
+                if !ShelfModel.canOpen(entry) {
                     Text("缺失")
                         .font(.caption2.weight(.semibold))
                         .foregroundStyle(.red)
+                } else if ShelfModel.isEnhancedFallbackOnly(entry) {
+                    Text("仅增强版")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.blue)
                 } else if entry.lastReadPage > 0 {
                     Text("第 \(entry.lastReadPage + 1)/\(entry.pageCount) 页")
                         .font(.caption.monospacedDigit())

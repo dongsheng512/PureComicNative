@@ -85,7 +85,7 @@ pub fn validate_source(path: &Path, cfg: &AppConfig) -> AppResult<ValidateResult
         SourceKind::Epub => validate_epub(path, cfg),
         SourceKind::Mobi => validate_mobi(path),
         SourceKind::Cbr => validate_cbr(path, cfg),
-        SourceKind::Cb7 => validate_cb7(path),
+        SourceKind::Cb7 => validate_cb7(path, cfg),
         SourceKind::Pdf => validate_pdf(path),
         SourceKind::Unknown => Err(AppError::unsupported(
             "不支持的格式；请使用 Folder / ZIP / CBZ / CBR / CB7 / 7Z / EPUB / MOBI / PDF",
@@ -93,8 +93,8 @@ pub fn validate_source(path: &Path, cfg: &AppConfig) -> AppResult<ValidateResult
     }
 }
 
-fn validate_cb7(path: &Path) -> AppResult<ValidateResult> {
-    let (page_names, has_comic_info, warnings) = crate::sevenz::list_7z_images(path)?;
+fn validate_cb7(path: &Path, cfg: &AppConfig) -> AppResult<ValidateResult> {
+    let (page_names, has_comic_info, warnings) = crate::sevenz::list_7z_images(cfg, path)?;
     Ok(ValidateResult {
         kind: SourceKind::Cb7,
         page_count: page_names.len() as u32,
@@ -138,7 +138,7 @@ fn validate_epub(path: &Path, cfg: &AppConfig) -> AppResult<ValidateResult> {
 }
 
 fn validate_mobi(path: &Path) -> AppResult<ValidateResult> {
-    let (page_names, _blobs) = crate::ebook::list_mobi_images(path)?;
+    let page_names = crate::ebook::list_mobi_image_names(path)?;
     Ok(ValidateResult {
         kind: SourceKind::Mobi,
         page_count: page_names.len() as u32,
@@ -383,7 +383,7 @@ pub fn extract_page_native(
                 crate::unrar::extract_rar_file(cfg, source, page_name, &tmp)?;
             }
             SourceKind::Cb7 => {
-                crate::sevenz::extract_7z_file(source, page_name, &tmp)?;
+                crate::sevenz::extract_7z_file(cfg, source, page_name, &tmp)?;
             }
             SourceKind::Pdf => {
                 crate::pdf_render::render_page_png(
@@ -456,7 +456,7 @@ pub fn extract_page_to_png(
                 .and_then(|e| e.to_str())
                 .unwrap_or("bin");
             let tmp = dest_png.with_extension(format!("raw.{ext}"));
-            crate::sevenz::extract_7z_file(source, name, &tmp)?;
+            crate::sevenz::extract_7z_file(cfg, source, name, &tmp)?;
             let r = image_io::convert_file_to_engine_png(&tmp, dest_png);
             let _ = std::fs::remove_file(&tmp);
             r?;
@@ -529,13 +529,13 @@ pub fn extract_to_workdir(
     std::fs::create_dir_all(manifest.meta_dir())?;
 
     match manifest.source.kind {
-        SourceKind::Folder => extract_folder(manifest, on_progress, cancel)?,
+        SourceKind::Folder => extract_folder(manifest, cfg, on_progress, cancel)?,
         SourceKind::Zip | SourceKind::Cbz => extract_zip(manifest, cfg, on_progress, cancel)?,
         SourceKind::Epub => extract_epub(manifest, cfg, on_progress, cancel)?,
-        SourceKind::Mobi => extract_mobi(manifest, on_progress, cancel)?,
+        SourceKind::Mobi => extract_mobi(manifest, cfg, on_progress, cancel)?,
         SourceKind::Cbr => extract_cbr(manifest, cfg, on_progress, cancel)?,
-        SourceKind::Cb7 => extract_cb7(manifest, on_progress, cancel)?,
-        SourceKind::Pdf => extract_pdf(manifest, on_progress, cancel)?,
+        SourceKind::Cb7 => extract_cb7(manifest, cfg, on_progress, cancel)?,
+        SourceKind::Pdf => extract_pdf(manifest, cfg, on_progress, cancel)?,
         other => {
             return Err(AppError::unsupported(format!("无法解压: {other:?}")));
         }
@@ -562,6 +562,7 @@ fn report_extract(
 
 fn extract_cb7(
     manifest: &mut JobManifest,
+    cfg: &AppConfig,
     mut on_progress: Option<&mut ExtractProgressCb<'_>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<()> {
@@ -572,7 +573,7 @@ fn extract_cb7(
         }
     }
 
-    let (names, _, _) = crate::sevenz::list_7z_images(&manifest.source.path)?;
+    let (names, _, _) = crate::sevenz::list_7z_images(cfg, &manifest.source.path)?;
     let total = names.len() as u32;
     report_extract(
         on_progress.as_deref_mut(),
@@ -590,7 +591,7 @@ fn extract_cb7(
         .workdir
         .join(format!("_cb7_{}", uuid::Uuid::new_v4()));
     let _cleanup = RemoveDirGuard(raw_dir.clone());
-    crate::sevenz::extract_7z_all(&manifest.source.path, &raw_dir)?;
+    crate::sevenz::extract_7z_all(cfg, &manifest.source.path, &raw_dir, cancel)?;
 
     let in_dir = manifest.in_dir();
     let out_dir = manifest.out_dir();
@@ -616,10 +617,22 @@ fn extract_cb7(
                 image_io::convert_file_to_engine_png(&extracted, &in_path)?;
             }
         } else if image_io::is_engine_native_ext(orig_ext) {
-            crate::sevenz::extract_7z_file(&manifest.source.path, name, &in_path)?;
+            crate::sevenz::extract_7z_file_with_cancel(
+                cfg,
+                &manifest.source.path,
+                name,
+                &in_path,
+                cancel,
+            )?;
         } else {
             let tmp = in_dir.join(format!("_raw_{idx:05}.{orig_ext}"));
-            crate::sevenz::extract_7z_file(&manifest.source.path, name, &tmp)?;
+            crate::sevenz::extract_7z_file_with_cancel(
+                cfg,
+                &manifest.source.path,
+                name,
+                &tmp,
+                cancel,
+            )?;
             image_io::convert_file_to_engine_png(&tmp, &in_path)?;
             let _ = std::fs::remove_file(&tmp);
         }
@@ -643,8 +656,19 @@ fn extract_cb7(
     Ok(())
 }
 
+fn run_extract_parallel<T: Send>(concurrency: usize, op: impl FnOnce() -> T + Send) -> T {
+    let threads = concurrency.max(1);
+    if threads < rayon::current_num_threads() {
+        if let Ok(pool) = rayon::ThreadPoolBuilder::new().num_threads(threads).build() {
+            return pool.install(op);
+        }
+    }
+    op()
+}
+
 fn extract_pdf(
     manifest: &mut JobManifest,
+    cfg: &AppConfig,
     mut on_progress: Option<&mut ExtractProgressCb<'_>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<()> {
@@ -667,29 +691,33 @@ fn extract_pdf(
         if extract_cancelled(cancel) {
             return Err(AppError::cancelled());
         }
-        let chunk_results: Vec<AppResult<PageRecord>> = chunk
-            .par_iter()
-            .map(|(idx, name)| {
-                if extract_cancelled(cancel) {
-                    return Err(AppError::cancelled());
-                }
-                let (in_path, out_path) = engine_page_paths(&in_dir, &out_dir, *idx, name, img_fmt);
-                crate::pdf_render::render_page_png(
-                    &source_path,
-                    *idx as u32,
-                    crate::pdf_render::DEFAULT_PDF_MAX_LONG_SIDE,
-                    &in_path,
-                )?;
-                Ok(PageRecord {
-                    index: *idx as u32,
-                    name: name.clone(),
-                    status: PageStatus::Pending,
-                    in_path: Some(in_path),
-                    out_path: Some(out_path),
-                    error: None,
-                })
-            })
-            .collect();
+        let chunk_results: Vec<AppResult<PageRecord>> =
+            run_extract_parallel(cfg.extract_concurrency, || {
+                chunk
+                    .par_iter()
+                    .map(|(idx, name)| {
+                        if extract_cancelled(cancel) {
+                            return Err(AppError::cancelled());
+                        }
+                        let (in_path, out_path) =
+                            engine_page_paths(&in_dir, &out_dir, *idx, name, img_fmt);
+                        crate::pdf_render::render_page_png(
+                            &source_path,
+                            *idx as u32,
+                            crate::pdf_render::DEFAULT_PDF_MAX_LONG_SIDE,
+                            &in_path,
+                        )?;
+                        Ok(PageRecord {
+                            index: *idx as u32,
+                            name: name.clone(),
+                            status: PageStatus::Pending,
+                            in_path: Some(in_path),
+                            out_path: Some(out_path),
+                            error: None,
+                        })
+                    })
+                    .collect()
+            });
 
         for r in chunk_results {
             let page = r?;
@@ -806,55 +834,72 @@ fn extract_epub(
 
 fn extract_mobi(
     manifest: &mut JobManifest,
+    cfg: &AppConfig,
     mut on_progress: Option<&mut ExtractProgressCb<'_>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<()> {
     use rayon::prelude::*;
 
-    let (names, blobs) = crate::ebook::list_mobi_images(&manifest.source.path)?;
-    let total = names.len() as u32;
-    report_extract(
-        on_progress.as_deref_mut(),
-        0,
-        total,
-        Some("解析 MOBI…"),
-        manifest,
-    );
-
+    let source_path = manifest.source.path.clone();
     let in_dir = manifest.in_dir();
     let out_dir = manifest.out_dir();
-    // Parallel convert (CPU-bound decode/encode)
-    let results: Vec<AppResult<PageRecord>> = names
-        .par_iter()
-        .zip(blobs.par_iter())
-        .enumerate()
-        .map(|(idx, (name, bytes))| {
-            if extract_cancelled(cancel) {
-                return Err(AppError::cancelled());
-            }
-            let (in_path, out_path) =
-                engine_page_paths(&in_dir, &out_dir, idx, name, manifest.output.image_format);
-            crate::ebook::write_mobi_engine_input(bytes, &in_path)?;
-            Ok(PageRecord {
-                index: idx as u32,
-                name: name.clone(),
-                status: PageStatus::Pending,
-                in_path: Some(in_path),
-                out_path: Some(out_path),
-                error: None,
-            })
-        })
-        .collect();
+    let img_fmt = manifest.output.image_format;
+    let concurrency = cfg.extract_concurrency;
 
-    let mut pages = Vec::with_capacity(results.len());
-    for (i, r) in results.into_iter().enumerate() {
-        let p = r?;
-        pages.push(p);
+    let (pages, total_count, names) =
+        crate::ebook::with_mobi_image_slices(&source_path, |items| {
+            let total = items.len() as u32;
+            report_extract(
+                on_progress.as_deref_mut(),
+                0,
+                total,
+                Some("解析 MOBI…"),
+                manifest,
+            );
+
+            let results: Vec<AppResult<(String, PageRecord)>> =
+                run_extract_parallel(concurrency, || {
+                    items
+                        .par_iter()
+                        .enumerate()
+                        .map(|(idx, (name, bytes))| {
+                            if extract_cancelled(cancel) {
+                                return Err(AppError::cancelled());
+                            }
+                            let (in_path, out_path) =
+                                engine_page_paths(&in_dir, &out_dir, idx, name, img_fmt);
+                            crate::ebook::write_mobi_engine_input(bytes, &in_path)?;
+                            Ok((
+                                name.clone(),
+                                PageRecord {
+                                    index: idx as u32,
+                                    name: name.clone(),
+                                    status: PageStatus::Pending,
+                                    in_path: Some(in_path),
+                                    out_path: Some(out_path),
+                                    error: None,
+                                },
+                            ))
+                        })
+                        .collect()
+                });
+
+            let mut pages = Vec::with_capacity(results.len());
+            let mut names = Vec::with_capacity(results.len());
+            for r in results {
+                let (name, page) = r?;
+                names.push(name);
+                pages.push(page);
+            }
+            Ok((pages, total, names))
+        })?;
+
+    for (i, name) in names.iter().enumerate() {
         report_extract(
             on_progress.as_deref_mut(),
             (i + 1) as u32,
-            total,
-            Some(&names[i]),
+            total_count,
+            Some(name),
             manifest,
         );
     }
@@ -937,30 +982,38 @@ fn extract_cbr(
     let out_dir = manifest.out_dir();
     let raw = raw_dir.clone();
     // 页面已按安全名落盘在 raw_dir，直接转换/拷贝为引擎输入
-    let results: Vec<AppResult<(usize, PageRecord)>> = names
-        .par_iter()
-        .enumerate()
-        .map(|(idx, name)| {
-            if extract_cancelled(cancel) {
-                return Err(AppError::cancelled());
-            }
-            let src = raw.join(name);
-            let (in_path, out_path) =
-                engine_page_paths(&in_dir, &out_dir, idx, name, manifest.output.image_format);
-            image_io::write_engine_input(&src, &in_path)?;
-            Ok((
-                idx,
-                PageRecord {
-                    index: idx as u32,
-                    name: name.clone(),
-                    status: PageStatus::Pending,
-                    in_path: Some(in_path),
-                    out_path: Some(out_path),
-                    error: None,
-                },
-            ))
-        })
-        .collect();
+    let results: Vec<AppResult<(usize, PageRecord)>> =
+        run_extract_parallel(cfg.extract_concurrency, || {
+            names
+                .par_iter()
+                .enumerate()
+                .map(|(idx, name)| {
+                    if extract_cancelled(cancel) {
+                        return Err(AppError::cancelled());
+                    }
+                    let src = raw.join(name);
+                    let (in_path, out_path) = engine_page_paths(
+                        &in_dir,
+                        &out_dir,
+                        idx,
+                        name,
+                        manifest.output.image_format,
+                    );
+                    image_io::write_engine_input(&src, &in_path)?;
+                    Ok((
+                        idx,
+                        PageRecord {
+                            index: idx as u32,
+                            name: name.clone(),
+                            status: PageStatus::Pending,
+                            in_path: Some(in_path),
+                            out_path: Some(out_path),
+                            error: None,
+                        },
+                    ))
+                })
+                .collect()
+        });
 
     let mut pages = vec![None; names.len()];
     let mut done = 0u32;
@@ -986,6 +1039,7 @@ fn extract_cbr(
 
 fn extract_folder(
     manifest: &mut JobManifest,
+    cfg: &AppConfig,
     mut on_progress: Option<&mut ExtractProgressCb<'_>>,
     cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<()> {
@@ -1005,34 +1059,42 @@ fn extract_folder(
     report_extract(on_progress.as_deref_mut(), 0, total, None, manifest);
     let in_dir = manifest.in_dir();
     let out_dir = manifest.out_dir();
-    let results: Vec<AppResult<(usize, PageRecord)>> = names
-        .par_iter()
-        .enumerate()
-        .map(|(idx, name)| {
-            if extract_cancelled(cancel) {
-                return Err(AppError::cancelled());
-            }
-            let src = root.join(name);
-            // collect 阶段已过滤 symlink；这里防 TOCTOU（校验后被换成链接）
-            if crate::security::is_symlink_path(&src) {
-                return Err(AppError::path_traversal(format!("拒绝符号链接页: {name}")));
-            }
-            let (in_path, out_path) =
-                engine_page_paths(&in_dir, &out_dir, idx, name, manifest.output.image_format);
-            image_io::write_engine_input(&src, &in_path)?;
-            Ok((
-                idx,
-                PageRecord {
-                    index: idx as u32,
-                    name: name.clone(),
-                    status: PageStatus::Pending,
-                    in_path: Some(in_path),
-                    out_path: Some(out_path),
-                    error: None,
-                },
-            ))
-        })
-        .collect();
+    let results: Vec<AppResult<(usize, PageRecord)>> =
+        run_extract_parallel(cfg.extract_concurrency, || {
+            names
+                .par_iter()
+                .enumerate()
+                .map(|(idx, name)| {
+                    if extract_cancelled(cancel) {
+                        return Err(AppError::cancelled());
+                    }
+                    let src = root.join(name);
+                    // collect 阶段已过滤 symlink；这里防 TOCTOU（校验后被换成链接）
+                    if crate::security::is_symlink_path(&src) {
+                        return Err(AppError::path_traversal(format!("拒绝符号链接页: {name}")));
+                    }
+                    let (in_path, out_path) = engine_page_paths(
+                        &in_dir,
+                        &out_dir,
+                        idx,
+                        name,
+                        manifest.output.image_format,
+                    );
+                    image_io::write_engine_input(&src, &in_path)?;
+                    Ok((
+                        idx,
+                        PageRecord {
+                            index: idx as u32,
+                            name: name.clone(),
+                            status: PageStatus::Pending,
+                            in_path: Some(in_path),
+                            out_path: Some(out_path),
+                            error: None,
+                        },
+                    ))
+                })
+                .collect()
+        });
 
     let mut pages = vec![None; names.len()];
     let mut done = 0u32;
@@ -1238,6 +1300,32 @@ pub fn expected_output_path(manifest: &JobManifest) -> PathBuf {
 /// Pack progress: (done, total, note).
 pub type ExportProgressCb<'a> = dyn FnMut(u32, u32, &str) + Send + 'a;
 
+const FOLDER_JOB_MARKER: &str = ".purecomic-job-id";
+
+pub(crate) fn export_zip_comment(job_id: &str) -> String {
+    format!("purecomic-job:{job_id}")
+}
+
+struct StagingDirGuard(Option<PathBuf>);
+
+impl Drop for StagingDirGuard {
+    fn drop(&mut self) {
+        if let Some(dir) = self.0.take() {
+            let _ = std::fs::remove_dir_all(dir);
+        }
+    }
+}
+
+struct StagingFileGuard(Option<PathBuf>);
+
+impl Drop for StagingFileGuard {
+    fn drop(&mut self) {
+        if let Some(file) = self.0.take() {
+            let _ = std::fs::remove_file(file);
+        }
+    }
+}
+
 /// 抽取/导出共用的唯一临时名：并发同目标不会互踩同一个 `.tmp`，
 /// 写完后原子 rename 到最终路径。
 fn unique_tmp_sibling(path: &Path) -> PathBuf {
@@ -1248,27 +1336,75 @@ fn unique_tmp_sibling(path: &Path) -> PathBuf {
     path.with_file_name(format!("{name}.{}.tmp", uuid::Uuid::new_v4().simple()))
 }
 
-/// 校验 zip 可正常打开且条目数不少于预期（只读中央目录，毫秒级）。
-pub(crate) fn zip_is_complete(path: &Path, min_entries: usize) -> bool {
+fn folder_owned_by_job(dir: &Path, expected_job_id: &str) -> bool {
+    std::fs::read_to_string(dir.join(FOLDER_JOB_MARKER))
+        .map(|raw| raw.trim() == expected_job_id)
+        .unwrap_or(false)
+}
+
+fn resolve_non_colliding_output_path(
+    base: &Path,
+    container: OutputContainer,
+) -> AppResult<PathBuf> {
+    if !base.exists() {
+        return Ok(base.to_path_buf());
+    }
+    let parent = base.parent().unwrap_or_else(|| Path::new("."));
+    let stem = match container {
+        OutputContainer::Folder => base.file_name().and_then(|s| s.to_str()).unwrap_or("comic"),
+        OutputContainer::Cbz | OutputContainer::Zip => {
+            base.file_stem().and_then(|s| s.to_str()).unwrap_or("comic")
+        }
+    };
+    for idx in 2..=999u32 {
+        let candidate = match container {
+            OutputContainer::Folder => parent.join(format!("{stem} ({idx})")),
+            OutputContainer::Cbz => parent.join(format!("{stem} ({idx}).cbz")),
+            OutputContainer::Zip => parent.join(format!("{stem} ({idx}).zip")),
+        };
+        if !candidate.exists() {
+            return Ok(candidate);
+        }
+    }
+    Err(AppError::invalid(format!(
+        "目标输出路径已被占用且无法生成不冲突文件名: {}",
+        base.display()
+    )))
+}
+
+/// 校验 zip 可正常打开、条目数不少于预期，且确认为当前任务导出（防误复用他人产物）。
+pub(crate) fn zip_is_complete(path: &Path, min_entries: usize, expected_job_id: &str) -> bool {
+    if min_entries == 0 {
+        return false;
+    }
     let file = match File::open(path) {
         Ok(f) => f,
         Err(_) => return false,
     };
     match zip::ZipArchive::new(file) {
-        Ok(archive) => archive.len() >= min_entries,
+        Ok(archive) => {
+            archive.len() >= min_entries
+                && archive.comment() == export_zip_comment(expected_job_id).as_bytes()
+        }
         Err(_) => false,
     }
 }
 
-/// Folder 导出完整性：页文件数不少于预期（崩溃遗留的空/半截目录不算成功）。
-pub(crate) fn folder_export_complete(dir: &Path, done_pages: usize) -> bool {
-    if done_pages == 0 {
+/// Folder 导出完整性：须带本任务归属标记，且非隐藏页文件数不少于预期。
+pub(crate) fn folder_export_complete(dir: &Path, done_pages: usize, expected_job_id: &str) -> bool {
+    if done_pages == 0 || !folder_owned_by_job(dir, expected_job_id) {
         return false;
     }
     let count = std::fs::read_dir(dir)
         .map(|rd| {
             rd.filter_map(|e| e.ok())
-                .filter(|e| e.path().is_file())
+                .filter(|e| {
+                    e.path().is_file()
+                        && !e
+                            .file_name()
+                            .to_str()
+                            .is_some_and(|name| name.starts_with('.'))
+                })
                 .count()
         })
         .unwrap_or(0);
@@ -1284,6 +1420,17 @@ pub fn export_job_with_progress(
     manifest: &JobManifest,
     on_progress: Option<&mut ExportProgressCb<'_>>,
 ) -> AppResult<PathBuf> {
+    export_job_with_progress_and_cancel(manifest, on_progress, None)
+}
+
+pub fn export_job_with_progress_and_cancel(
+    manifest: &JobManifest,
+    on_progress: Option<&mut ExportProgressCb<'_>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> AppResult<PathBuf> {
+    if extract_cancelled(cancel) {
+        return Err(AppError::cancelled());
+    }
     std::fs::create_dir_all(&manifest.output.dir)?;
     let out_path = expected_output_path(manifest);
     let done_count = manifest
@@ -1292,43 +1439,50 @@ pub fn export_job_with_progress(
         .filter(|p| p.status == PageStatus::Done)
         .count();
 
-    // Idempotent: if a previous attempt already produced a *complete* output,
-    // treat as success. (Avoids stuck "打包中" when file exists but state never
-    // flipped to completed. Half-written output from a crash is NOT accepted.)
-    match manifest.output.container {
+    // Idempotent only when the existing target belongs to *this* job and is complete.
+    // Unowned existing targets are never deleted or overwritten; export writes to a
+    // non-colliding sibling path instead.
+    let actual_out = match manifest.output.container {
         OutputContainer::Folder => {
-            if out_path.is_dir() && folder_export_complete(&out_path, done_count) {
+            if out_path.is_dir() && folder_export_complete(&out_path, done_count, &manifest.job_id)
+            {
                 return Ok(out_path);
             }
-            if out_path.is_dir() {
+            if out_path.is_dir() && folder_owned_by_job(&out_path, &manifest.job_id) {
                 std::fs::remove_dir_all(&out_path)?;
+                out_path
             } else if out_path.exists() {
-                return Err(AppError::invalid(format!(
-                    "目标路径已存在且不是目录: {}",
-                    out_path.display()
-                )));
+                resolve_non_colliding_output_path(&out_path, manifest.output.container)?
+            } else {
+                out_path
             }
-            export_folder(manifest, &out_path, on_progress)?;
         }
         OutputContainer::Cbz | OutputContainer::Zip => {
-            if out_path.is_file() && zip_is_complete(&out_path, done_count) {
+            if out_path.is_file() && zip_is_complete(&out_path, done_count, &manifest.job_id) {
                 return Ok(out_path);
             }
-            // Remove incomplete partial from crashed prior attempt (tmp+rename
-            // guarantees out_path only ever appears atomically once complete).
-            if out_path.is_file() {
-                let _ = std::fs::remove_file(&out_path);
+            if out_path.exists() {
+                resolve_non_colliding_output_path(&out_path, manifest.output.container)?
+            } else {
+                out_path
             }
-            export_zip(manifest, &out_path, on_progress)?;
+        }
+    };
+
+    match manifest.output.container {
+        OutputContainer::Folder => export_folder(manifest, &actual_out, on_progress, cancel)?,
+        OutputContainer::Cbz | OutputContainer::Zip => {
+            export_zip(manifest, &actual_out, on_progress, cancel)?
         }
     }
-    Ok(out_path)
+    Ok(actual_out)
 }
 
 fn export_folder(
     manifest: &JobManifest,
     dir: &Path,
     mut on_progress: Option<&mut ExportProgressCb<'_>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<()> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1343,6 +1497,7 @@ fn export_folder(
     // 先写临时目录再原子 rename，崩溃不会留下「看似成功」的半截目录
     let tmp_dir = unique_tmp_sibling(dir);
     std::fs::create_dir_all(&tmp_dir)?;
+    let mut guard = StagingDirGuard(Some(tmp_dir.clone()));
     let done_pages: Vec<_> = manifest
         .pages
         .iter()
@@ -1358,9 +1513,15 @@ fn export_folder(
     // 大页漫画导出 OOM。按组串行、组内并行。
     const EXPORT_CHUNK: usize = 4;
     for chunk in done_pages.chunks(EXPORT_CHUNK) {
+        if extract_cancelled(cancel) {
+            return Err(AppError::cancelled());
+        }
         let results: Vec<AppResult<()>> = chunk
             .par_iter()
             .map(|page| {
+                if extract_cancelled(cancel) {
+                    return Err(AppError::cancelled());
+                }
                 let src = page
                     .out_path
                     .as_ref()
@@ -1385,7 +1546,9 @@ fn export_folder(
     if let Some(ci) = &manifest.metadata.comic_info_src {
         std::fs::copy(ci, tmp_dir.join("ComicInfo.xml"))?;
     }
+    std::fs::write(tmp_dir.join(FOLDER_JOB_MARKER), &manifest.job_id)?;
     std::fs::rename(&tmp_dir, dir)?;
+    guard.0 = None;
     Ok(())
 }
 
@@ -1438,6 +1601,7 @@ fn export_zip(
     manifest: &JobManifest,
     path: &Path,
     mut on_progress: Option<&mut ExportProgressCb<'_>>,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
 ) -> AppResult<()> {
     use rayon::prelude::*;
     use std::sync::atomic::{AtomicU32, Ordering};
@@ -1460,7 +1624,9 @@ fn export_zip(
 
     let tmp_path = unique_tmp_sibling(path);
     let file = File::create(&tmp_path)?;
+    let mut guard = StagingFileGuard(Some(tmp_path.clone()));
     let mut zip = ZipWriter::new(std::io::BufWriter::new(file));
+    zip.set_comment(export_zip_comment(&manifest.job_id));
     // Images are already compressed (JPEG/PNG/WebP). STORE is the CBZ convention
     // and avoids a second Deflate pass that barely shrinks but costs a lot of CPU.
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Stored);
@@ -1468,9 +1634,15 @@ fn export_zip(
     let pack_total = total.max(1);
     let mut packed = 0u32;
     for chunk in done_pages.chunks(CHUNK) {
+        if extract_cancelled(cancel) {
+            return Err(AppError::cancelled());
+        }
         let encoded: Vec<AppResult<(u32, String, Vec<u8>)>> = chunk
             .par_iter()
             .map(|page| {
+                if extract_cancelled(cancel) {
+                    return Err(AppError::cancelled());
+                }
                 let src = page
                     .out_path
                     .as_ref()
@@ -1519,6 +1691,7 @@ fn export_zip(
         .map_err(|e| AppError::internal(format!("zip 完成: {e}")))?;
     // 原子落盘：目标路径只会在完整写入后出现
     std::fs::rename(&tmp_path, path)?;
+    guard.0 = None;
     Ok(())
 }
 
@@ -1815,5 +1988,140 @@ mod tests {
         let v = validate_source(&zip_path, &cfg).unwrap();
         assert_eq!(v.page_count, 1);
         assert_eq!(v.page_names[0], "绍宋/001.png");
+    }
+
+    fn make_export_test_manifest(
+        dir: &Path,
+        out_dir: &Path,
+        container: OutputContainer,
+        page_count: usize,
+    ) -> JobManifest {
+        use crate::job::{EnhanceOptions, OutputOptions};
+
+        let src = dir.join("book.cbz");
+        let _ = std::fs::write(&src, b"src");
+        let work = dir.join("work");
+        let out_pages_dir = work.join("out");
+        std::fs::create_dir_all(&out_pages_dir).unwrap();
+        let mut m = JobManifest::new(
+            src,
+            EnhanceOptions::default(),
+            OutputOptions {
+                dir: out_dir.to_path_buf(),
+                container,
+                image_format: ImageFormat::Png,
+                naming: "{stem}_x{scale}".into(),
+                ..Default::default()
+            },
+            work,
+        );
+        for idx in 0..page_count {
+            let p = out_pages_dir.join(format!("{idx:05}.png"));
+            write_tiny_png(&p);
+            m.pages.push(PageRecord {
+                index: idx as u32,
+                name: format!("{idx:05}.png"),
+                status: PageStatus::Done,
+                in_path: None,
+                out_path: Some(p),
+                error: None,
+            });
+        }
+        m.refresh_stats();
+        m
+    }
+
+    #[test]
+    fn export_folder_never_deletes_or_reuses_unowned_dir() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("exports");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // 场景 A：同名目录存在但文件数少于 done_count（原先会被 remove_dir_all 误删）
+        let m1 = make_export_test_manifest(dir.path(), &out_dir, OutputContainer::Folder, 2);
+        let colliding = expected_output_path(&m1);
+        std::fs::create_dir_all(&colliding).unwrap();
+        let user_file = colliding.join("important.txt");
+        std::fs::write(&user_file, b"keep-me").unwrap();
+
+        let exported1 = export_job(&m1).unwrap();
+        assert_ne!(exported1, colliding);
+        assert_eq!(
+            exported1.file_name().unwrap().to_string_lossy(),
+            "book_x2 (2)"
+        );
+        assert_eq!(std::fs::read(&user_file).unwrap(), b"keep-me");
+        assert!(folder_export_complete(&exported1, 2, &m1.job_id));
+
+        // 场景 B：同名目录文件数 >= done_count 但属于其他来源（不得误复用）
+        std::fs::write(colliding.join("other1.png"), b"x").unwrap();
+        std::fs::write(colliding.join("other2.png"), b"y").unwrap();
+        let m2 = make_export_test_manifest(dir.path(), &out_dir, OutputContainer::Folder, 2);
+        let exported2 = export_job(&m2).unwrap();
+        assert_eq!(
+            exported2.file_name().unwrap().to_string_lossy(),
+            "book_x2 (3)"
+        );
+        assert_eq!(std::fs::read(&user_file).unwrap(), b"keep-me");
+    }
+
+    #[test]
+    fn export_zip_never_deletes_or_reuses_unowned_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("exports");
+        std::fs::create_dir_all(&out_dir).unwrap();
+
+        // 场景 A：同名损坏/非 zip 文件（原先会被 remove_file 删除）
+        let m1 = make_export_test_manifest(dir.path(), &out_dir, OutputContainer::Cbz, 1);
+        let colliding = expected_output_path(&m1);
+        std::fs::write(&colliding, b"user-data-not-a-zip").unwrap();
+
+        let exported1 = export_job(&m1).unwrap();
+        assert_ne!(exported1, colliding);
+        assert_eq!(
+            exported1.file_name().unwrap().to_string_lossy(),
+            "book_x2 (2).cbz"
+        );
+        assert_eq!(std::fs::read(&colliding).unwrap(), b"user-data-not-a-zip");
+        assert!(zip_is_complete(&exported1, 1, &m1.job_id));
+
+        // 场景 B：同名合法但无本任务归属标记的 zip（不得误复用）
+        let png_path = dir.path().join("p.png");
+        write_tiny_png(&png_path);
+        let bytes = std::fs::read(&png_path).unwrap();
+        write_stored_zip(&colliding, &[(b"00000.png", bytes.as_slice())]);
+        let exported2 = export_job(&m1).unwrap();
+        assert_eq!(
+            exported2.file_name().unwrap().to_string_lossy(),
+            "book_x2 (3).cbz"
+        );
+    }
+
+    #[test]
+    fn export_is_idempotent_for_owned_complete_output() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("exports");
+        let m = make_export_test_manifest(dir.path(), &out_dir, OutputContainer::Cbz, 2);
+
+        let first = export_job(&m).unwrap();
+        let second = export_job(&m).unwrap();
+        assert_eq!(first, second);
+        assert!(!out_dir.join("book_x2 (2).cbz").exists());
+    }
+
+    #[test]
+    fn export_job_honors_cancel_and_cleans_staging() {
+        let dir = tempfile::tempdir().unwrap();
+        let out_dir = dir.path().join("exports");
+        let m = make_export_test_manifest(dir.path(), &out_dir, OutputContainer::Cbz, 2);
+        let cancel = std::sync::atomic::AtomicBool::new(true);
+
+        let err = export_job_with_progress_and_cancel(&m, None, Some(&cancel)).unwrap_err();
+        assert_eq!(err.code, crate::error::ErrorCode::Cancelled);
+        assert!(!expected_output_path(&m).exists());
+        if out_dir.is_dir() {
+            let entries: Vec<_> = std::fs::read_dir(&out_dir).unwrap().collect();
+            assert!(entries.is_empty());
+        }
     }
 }

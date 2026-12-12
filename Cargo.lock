@@ -153,6 +153,7 @@ dependencies = [
  "fs2",
  "hex",
  "image",
+ "libc",
  "mobi",
  "num_cpus",
  "rayon",

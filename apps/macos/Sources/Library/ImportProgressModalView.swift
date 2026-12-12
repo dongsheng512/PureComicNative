@@ -4,6 +4,7 @@ import SwiftUI
 struct ImportProgressModalView: View {
     let state: ImportModalState
     let onDismiss: () -> Void
+    var onCancel: (() -> Void)? = nil
 
     @Environment(\.colorScheme) private var colorScheme
     @State private var ringRotation: Double = 0
@@ -45,6 +46,14 @@ struct ImportProgressModalView: View {
                     if state.isInProgress {
                         progressSection
                             .padding(.top, 2)
+                        if state.phase == .importing, state.total > 1, let onCancel {
+                            Button("取消") {
+                                onCancel()
+                            }
+                            .buttonStyle(.bordered)
+                            .controlSize(.small)
+                            .padding(.top, 4)
+                        }
                     } else if state.phase == .warning || state.phase == .failure {
                         Button("知道了") {
                             onDismiss()

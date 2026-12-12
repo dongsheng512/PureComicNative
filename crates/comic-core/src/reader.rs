@@ -70,30 +70,44 @@ pub fn source_cache_key(source: &Path) -> String {
                 );
             }
         } else if m.is_dir() {
-            // 目录：条目数 + 最新子项 mtime 近似指纹
+            // 目录：遍历子文件（相对路径 + 大小 + 纳秒级 mtime）排序后哈希
             h.update(b"|d");
-            if let Ok(rd) = std::fs::read_dir(source) {
-                let mut newest: Option<(u64, u32)> = None;
-                let mut count = 0u32;
-                for e in rd.flatten() {
-                    count += 1;
-                    if let Ok(em) = e.metadata() {
-                        if let Ok(t) = em.modified() {
-                            let secs = t
-                                .duration_since(std::time::UNIX_EPOCH)
-                                .map(|d| d.as_secs())
-                                .unwrap_or(0);
-                            if newest.map(|(s, _)| secs > s).unwrap_or(true) {
-                                newest = Some((secs, em.len() as u32));
-                            }
-                        }
-                    }
+            let mut items: Vec<(String, u64, u128)> = Vec::new();
+            for entry in walkdir::WalkDir::new(source).follow_links(false) {
+                let Ok(entry) = entry else { continue };
+                if entry.path() == source {
+                    continue;
                 }
-                h.update(count.to_le_bytes());
-                if let Some((s, l)) = newest {
-                    h.update(s.to_le_bytes());
-                    h.update(l.to_le_bytes());
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if !meta.is_file() {
+                    continue;
                 }
+                let rel = entry
+                    .path()
+                    .strip_prefix(source)
+                    .unwrap_or(entry.path())
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if crate::archive::is_ignored_archive_entry(&rel) {
+                    continue;
+                }
+                let nanos = meta
+                    .modified()
+                    .ok()
+                    .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0);
+                items.push((rel, meta.len(), nanos));
+            }
+            items.sort_by(|a, b| a.0.cmp(&b.0));
+            h.update((items.len() as u64).to_le_bytes());
+            for (rel, len, nanos) in items {
+                h.update(rel.as_bytes());
+                h.update(b"|");
+                h.update(len.to_le_bytes());
+                h.update(nanos.to_le_bytes());
             }
         }
     }
@@ -226,6 +240,7 @@ struct CachedList {
     path: PathBuf,
     mtime: Option<SystemTime>,
     len: u64,
+    fingerprint: String,
     kind: SourceKind,
     cache_key: String,
     names: Vec<String>,
@@ -249,12 +264,20 @@ fn listed_pages_with_key(
     source: &Path,
     cfg: &AppConfig,
 ) -> AppResult<(SourceKind, String, Vec<String>)> {
+    let fingerprint = source_cache_key(source);
+    listed_pages_with_known_key(source, &fingerprint, cfg)
+}
+
+pub(crate) fn listed_pages_with_known_key(
+    source: &Path,
+    known_key: &str,
+    cfg: &AppConfig,
+) -> AppResult<(SourceKind, String, Vec<String>)> {
     let (mtime, len) = file_fingerprint(source);
     if let Ok(mut guard) = list_cache().lock() {
-        if let Some(pos) = guard
-            .iter()
-            .position(|c| c.path == source && c.mtime == mtime && c.len == len)
-        {
+        if let Some(pos) = guard.iter().position(|c| {
+            c.path == source && c.mtime == mtime && c.len == len && c.fingerprint == known_key
+        }) {
             let entry = guard.remove(pos);
             let res = (entry.kind, entry.cache_key.clone(), entry.names.clone());
             guard.push(entry);
@@ -262,7 +285,7 @@ fn listed_pages_with_key(
         }
     }
     let v = archive::validate_source(source, cfg)?;
-    let cache_key = source_cache_key(source);
+    let cache_key = known_key.to_string();
     if let Ok(mut guard) = list_cache().lock() {
         guard.retain(|c| c.path != source);
         if guard.len() >= MAX_LIST_CACHE_BOOKS {
@@ -272,6 +295,7 @@ fn listed_pages_with_key(
             path: source.to_path_buf(),
             mtime,
             len,
+            fingerprint: cache_key.clone(),
             kind: v.kind,
             cache_key: cache_key.clone(),
             names: v.page_names.clone(),
@@ -926,5 +950,20 @@ mod tests {
         for p in &pages {
             assert!(PathBuf::from(&p.path).is_file());
         }
+    }
+
+    #[test]
+    fn dir_cache_key_changes_when_existing_child_file_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("manga_dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("001.png"), b"old-1").unwrap();
+        std::fs::write(dir.join("002.png"), b"old-2").unwrap();
+
+        let key1 = source_cache_key(&dir);
+        // 修改非最新文件（不增删条目、目录 mtime 通常不变）
+        std::fs::write(dir.join("001.png"), b"updated-content-001").unwrap();
+        let key2 = source_cache_key(&dir);
+        assert_ne!(key1, key2);
     }
 }

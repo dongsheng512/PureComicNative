@@ -1,4 +1,5 @@
 import AppKit
+import DaemonClient
 import DesignSystem
 import Enhance
 import Library
@@ -9,6 +10,7 @@ import SwiftUI
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var coordinator: AppCoordinator?
     private var bufferedURLs: [URL] = []
+    private var isTerminating = false
 
     func application(_ application: NSApplication, open urls: [URL]) {
         if let coordinator {
@@ -29,7 +31,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if isTerminating {
+            return .terminateNow
+        }
+        let wholeBookJobs = coordinator?.activeWholeBookJobCount ?? 0
+        let readerEnhancing = coordinator?.isReaderEnhancing ?? false
+        let libraryImporting = coordinator?.isLibraryImporting ?? false
+        let hasActiveWork = AppTerminationPolicy.shouldConfirmQuit(
+            wholeBookJobs: wholeBookJobs,
+            readerEnhancing: readerEnhancing,
+            libraryImporting: libraryImporting
+        )
+        if hasActiveWork {
+            var activeParts: [String] = []
+            if wholeBookJobs > 0 { activeParts.append("\(wholeBookJobs) 个整本增强任务") }
+            if readerEnhancing { activeParts.append("阅读器 AI 增强") }
+            if libraryImporting { activeParts.append("书库批量导入") }
+
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "仍有后台任务正在运行（\(activeParts.joined(separator: "、"))）"
+            alert.informativeText = "关闭窗口不会中断后台任务。如果现在退出应用，将安全中止任务并尽量保存已完成进度。"
+            alert.addButton(withTitle: "继续运行")
+            alert.addButton(withTitle: "安全中止并退出")
+            if alert.runModal() == .alertFirstButtonReturn {
+                return .terminateCancel
+            }
+        }
+
+        for window in NSApp.windows {
+            window.orderOut(nil)
+        }
+        guard let coordinator else { return .terminateNow }
+        isTerminating = true
+        let grace = AppTerminationPolicy.shutdownGraceTimeout(hasActiveWork: hasActiveWork)
+        Task { @MainActor in
+            await coordinator.shutdown(graceTimeout: grace)
+            NSApp.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
+        guard !isTerminating else { return }
         for window in NSApp.windows {
             window.orderOut(nil)
         }
@@ -38,14 +83,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let client = coordinator.client
         let semaphore = DispatchSemaphore(value: 0)
         Task.detached(priority: .userInitiated) {
-            await client.stop()
+            await client.stop(graceTimeout: 0.25)
             semaphore.signal()
         }
         _ = semaphore.wait(timeout: .now() + 0.35)
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
-        true
+        AppTerminationPolicy.shouldTerminateAfterLastWindowClosed(
+            wholeBookJobs: coordinator?.activeWholeBookJobCount ?? 0,
+            readerEnhancing: coordinator?.isReaderEnhancing ?? false,
+            libraryImporting: coordinator?.isLibraryImporting ?? false
+        )
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag {
+            for window in NSApp.windows {
+                window.makeKeyAndOrderFront(nil)
+            }
+        }
+        return true
     }
 }
 
@@ -156,7 +214,7 @@ private struct NativeSettingsView: View {
 
             watchFoldersTab
                 .tabItem {
-                    Label("监控目录", systemImage: "folder.badge.gearshape")
+                    Label("扫描目录", systemImage: "folder.badge.gearshape")
                 }
 
             CacheManagerView(vm: coordinator.enhanceVM)
@@ -192,10 +250,9 @@ private struct NativeSettingsView: View {
                 }
                 .pickerStyle(.segmented)
 
-                Picker(L10n.tr("settings.language", language: coordinator.language, fallback: "界面语言"), selection: $coordinator.language) {
-                    ForEach(AppLanguage.allCases) { lang in
-                        Text(lang.label).tag(lang)
-                    }
+                LabeledContent("界面语言") {
+                    Text("简体中文")
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -241,9 +298,9 @@ private struct NativeSettingsView: View {
 
     private var watchFoldersTab: some View {
         Form {
-            Section("自动监控目录") {
+            Section("自动扫描目录") {
                 if coordinator.libraryVM.watchFolders.isEmpty {
-                    Text("暂无监控目录，添加后启动或刷新书库时会自动发现新漫画")
+                    Text("暂无扫描目录，添加后启动或手动同步时会自动扫描新漫画")
                         .foregroundStyle(.secondary)
                 } else {
                     ForEach(coordinator.libraryVM.watchFolders, id: \.self) { folder in

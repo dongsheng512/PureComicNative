@@ -544,3 +544,215 @@ async fn retry_job_requeues_failed_manifest_and_completes() {
     let s = done.expect("retried job should finish");
     assert_eq!(s.state, JobState::Completed);
 }
+
+#[tokio::test]
+async fn shutdown_drains_active_job_and_persists_cancelled_manifest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("book");
+    let out = tmp.path().join("out");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(8, 8, Rgb([5, 6, 7]));
+    for i in 0..8 {
+        image::DynamicImage::ImageRgb8(img.clone())
+            .save(src.join(format!("{i:02}.png")))
+            .unwrap();
+    }
+
+    let cfg = AppConfig {
+        work_root: tmp.path().join("work"),
+        use_mock_engine: true,
+        ..Default::default()
+    };
+    cfg.ensure_dirs().unwrap();
+    let sched = Scheduler::with_engine(cfg.clone(), Arc::new(MockEngine { delay_ms: 80 })).unwrap();
+    let created = sched
+        .create_job(CreateJobRequest {
+            source: src.display().to_string(),
+            engine: Some("waifu2x".into()),
+            preset: "balanced".into(),
+            output: OutputOptionsDto {
+                dir: out.display().to_string(),
+                container: "folder".into(),
+                image_format: "png".into(),
+                jpeg_quality: None,
+                webp_quality: None,
+                naming: None,
+                output_max_side: None,
+            },
+            enhance: EnhanceDto {
+                scale: Some(2),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let started = std::time::Instant::now();
+    sched.shutdown(Duration::from_secs(5)).await;
+    assert!(started.elapsed() < Duration::from_secs(5));
+
+    let manifest = JobManifest::load(&cfg.jobs_dir().join(&created.job_id)).unwrap();
+    assert_eq!(manifest.state, JobState::Cancelled);
+}
+
+#[tokio::test]
+async fn clear_finished_jobs_skips_unowned_or_non_uuid_dirs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let cfg = AppConfig {
+        work_root: tmp.path().join("work"),
+        use_mock_engine: true,
+        ..Default::default()
+    };
+    cfg.ensure_dirs().unwrap();
+    let jobs_dir = cfg.jobs_dir();
+
+    // 1) 非 UUID 目录
+    let non_uuid_dir = jobs_dir.join("user_notes");
+    std::fs::create_dir_all(&non_uuid_dir).unwrap();
+    std::fs::write(non_uuid_dir.join("important.txt"), b"keep").unwrap();
+
+    // 2) UUID 格式但没有 manifest.json 的目录
+    let uuid_no_manifest = jobs_dir.join("22222222-3333-4444-5555-666666666666");
+    std::fs::create_dir_all(&uuid_no_manifest).unwrap();
+    std::fs::write(uuid_no_manifest.join("keep.txt"), b"keep").unwrap();
+
+    // 3) 伪 `{}` manifest.json（核验报告 4.2 复现场景，必须保留）
+    let fake_empty_manifest_dir = jobs_dir.join("aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee");
+    std::fs::create_dir_all(&fake_empty_manifest_dir).unwrap();
+    std::fs::write(fake_empty_manifest_dir.join("manifest.json"), b"{}").unwrap();
+    std::fs::write(
+        fake_empty_manifest_dir.join("user-data.txt"),
+        b"must-survive",
+    )
+    .unwrap();
+
+    // 4) job_id 与目录名不匹配的合法 manifest
+    let mismatch_dir = jobs_dir.join("44444444-5555-6666-7777-888888888888");
+    std::fs::create_dir_all(&mismatch_dir).unwrap();
+    let mut m_mismatch = JobManifest::new(
+        tmp.path().join("book.cbz"),
+        crate::job::EnhanceOptions::default(),
+        crate::job::OutputOptions::default(),
+        mismatch_dir.clone(),
+    );
+    m_mismatch.job_id = "99999999-5555-6666-7777-888888888888".into();
+    m_mismatch.state = JobState::Completed;
+    std::fs::write(
+        mismatch_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&m_mismatch).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(mismatch_dir.join("user-data.txt"), b"must-survive").unwrap();
+
+    // 5) 非终态（Running）的合法 manifest
+    let active_disk_id = "55555555-6666-7777-8888-999999999999";
+    let active_disk_dir = jobs_dir.join(active_disk_id);
+    std::fs::create_dir_all(&active_disk_dir).unwrap();
+    let mut m_active = JobManifest::new(
+        tmp.path().join("book.cbz"),
+        crate::job::EnhanceOptions::default(),
+        crate::job::OutputOptions::default(),
+        active_disk_dir.clone(),
+    );
+    m_active.job_id = active_disk_id.into();
+    m_active.state = JobState::Running;
+    m_active.save().unwrap();
+
+    // 6) workdir 指向外部目录的 manifest
+    let escaped_id = "66666666-7777-8888-9999-000000000000";
+    let escaped_dir = jobs_dir.join(escaped_id);
+    let outside_dir = tmp.path().join("outside");
+    std::fs::create_dir_all(&escaped_dir).unwrap();
+    std::fs::create_dir_all(&outside_dir).unwrap();
+    let mut m_escaped = JobManifest::new(
+        tmp.path().join("book.cbz"),
+        crate::job::EnhanceOptions::default(),
+        crate::job::OutputOptions::default(),
+        outside_dir,
+    );
+    m_escaped.job_id = escaped_id.into();
+    m_escaped.state = JobState::Completed;
+    std::fs::write(
+        escaped_dir.join("manifest.json"),
+        serde_json::to_vec_pretty(&m_escaped).unwrap(),
+    )
+    .unwrap();
+
+    // 7) 合法已完成任务目录（应被清理）
+    let owned_id = "33333333-4444-5555-6666-777777777777";
+    let owned_dir = jobs_dir.join(owned_id);
+    std::fs::create_dir_all(&owned_dir).unwrap();
+    let mut m = JobManifest::new(
+        tmp.path().join("book.cbz"),
+        crate::job::EnhanceOptions::default(),
+        crate::job::OutputOptions::default(),
+        owned_dir.clone(),
+    );
+    m.job_id = owned_id.into();
+    m.state = JobState::Completed;
+    m.save().unwrap();
+
+    let sched = Scheduler::new(cfg).unwrap();
+    let removed = sched.clear_finished_jobs().await.unwrap();
+    assert_eq!(removed, 1);
+    assert!(!owned_dir.exists());
+    assert!(non_uuid_dir.join("important.txt").is_file());
+    assert!(uuid_no_manifest.join("keep.txt").is_file());
+    assert!(fake_empty_manifest_dir.join("user-data.txt").is_file());
+    assert!(mismatch_dir.join("user-data.txt").is_file());
+    assert!(active_disk_dir.join("manifest.json").is_file());
+    assert!(escaped_dir.join("manifest.json").is_file());
+}
+
+#[tokio::test]
+async fn shutdown_timeout_flushes_cancelled_terminal_state() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("book");
+    let out = tmp.path().join("out");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&out).unwrap();
+    let img: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(8, 8, Rgb([5, 6, 7]));
+    for i in 0..8 {
+        image::DynamicImage::ImageRgb8(img.clone())
+            .save(src.join(format!("{i:02}.png")))
+            .unwrap();
+    }
+
+    let cfg = AppConfig {
+        work_root: tmp.path().join("work"),
+        use_mock_engine: true,
+        ..Default::default()
+    };
+    cfg.ensure_dirs().unwrap();
+    let sched =
+        Scheduler::with_engine(cfg.clone(), Arc::new(MockEngine { delay_ms: 150 })).unwrap();
+    let created = sched
+        .create_job(CreateJobRequest {
+            source: src.display().to_string(),
+            engine: Some("waifu2x".into()),
+            preset: "balanced".into(),
+            output: OutputOptionsDto {
+                dir: out.display().to_string(),
+                container: "folder".into(),
+                image_format: "png".into(),
+                jpeg_quality: None,
+                webp_quality: None,
+                naming: None,
+                output_max_side: None,
+            },
+            enhance: EnhanceDto {
+                scale: Some(2),
+                ..Default::default()
+            },
+        })
+        .await
+        .unwrap();
+
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    sched.shutdown(Duration::from_millis(10)).await;
+
+    let manifest = JobManifest::load(&cfg.jobs_dir().join(&created.job_id)).unwrap();
+    assert_eq!(manifest.state, JobState::Cancelled);
+}

@@ -62,11 +62,19 @@ pub fn require_unrar(cfg: &AppConfig) -> AppResult<PathBuf> {
 /// Bare file list inside the RAR/CBR (`unrar lb`).
 pub fn list_rar_entries(cfg: &AppConfig, archive: &Path) -> AppResult<Vec<String>> {
     let bin = require_unrar(cfg)?;
-    let out = Command::new(&bin)
-        .args(["lb", "-idq", "-p-"])
-        .arg(archive)
-        .output()
-        .map_err(|_| unrar_missing())?;
+    let mut cmd = Command::new(&bin);
+    cmd.args(["lb", "-idq", "-p-"]).arg(archive);
+    let out = crate::security::run_command_with_output_limit(
+        cmd,
+        16 * 1024 * 1024,
+        std::time::Duration::from_secs(30),
+        None,
+        "unrar lb",
+    )
+    .map_err(|e| match e.code {
+        ErrorCode::Timeout | ErrorCode::UnsupportedFormat | ErrorCode::Cancelled => e,
+        _ => unrar_missing(),
+    })?;
     if !out.status.success() {
         let err = String::from_utf8_lossy(&out.stderr);
         let stdout = String::from_utf8_lossy(&out.stdout);
@@ -151,7 +159,7 @@ pub fn extract_rar_entries(
         }
         let safe = sanitize_entry_path(name)?;
         let dest = dest_dir.join(safe);
-        let n = extract_rar_file(cfg, archive, name, &dest)?;
+        let n = extract_rar_file_with_cancel(cfg, archive, name, &dest, cancel)?;
         // 防御性校验：真实落点必须仍在目标目录内
         match std::fs::canonicalize(&dest) {
             Ok(p) if p.starts_with(&dest_root) => {}
@@ -179,37 +187,32 @@ pub fn extract_rar_file(
     entry_name: &str,
     dest: &Path,
 ) -> AppResult<u64> {
+    extract_rar_file_with_cancel(cfg, archive, entry_name, dest, None)
+}
+
+/// Extract one archived file to `dest` with optional cooperative cancellation.
+pub fn extract_rar_file_with_cancel(
+    cfg: &AppConfig,
+    archive: &Path,
+    entry_name: &str,
+    dest: &Path,
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> AppResult<u64> {
     let bin = require_unrar(cfg)?;
     sanitize_entry_path(entry_name)?;
     if let Some(parent) = dest.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let out = Command::new(&bin)
-        .args(["p", "-inul", "-p-"])
-        .arg(archive)
-        .arg(entry_name)
-        .output()
-        .map_err(|e| AppError::internal(format!("启动 unrar 失败: {e}")))?;
-    if !out.status.success() || out.stdout.is_empty() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(AppError::not_found(format!(
-            "CBR 中找不到页 {entry_name}: {}",
-            err.trim()
-        )));
-    }
-    // stdout 已整体缓冲；超单页上限即拒绝，防炸弹条目写满磁盘
-    if out.stdout.len() as u64 > cfg.max_page_bytes {
-        return Err(AppError::new(
-            ErrorCode::UnsupportedFormat,
-            format!(
-                "CBR 条目解压后过大 ({} > {} bytes)",
-                out.stdout.len(),
-                cfg.max_page_bytes
-            ),
-        ));
-    }
-    std::fs::write(dest, &out.stdout)?;
-    Ok(out.stdout.len() as u64)
+    let mut cmd = Command::new(&bin);
+    cmd.args(["p", "-inul", "-p-"]).arg(archive).arg(entry_name);
+    crate::security::stream_command_stdout_to_file_with_limits(
+        cmd,
+        dest,
+        cfg.max_page_bytes,
+        std::time::Duration::from_secs(60),
+        cancel,
+        &format!("CBR 条目 {entry_name}"),
+    )
 }
 
 #[cfg(test)]
@@ -253,5 +256,51 @@ mod tests {
         assert_eq!(err.code, ErrorCode::PathTraversal);
         // 越界名不得创建任何文件
         assert!(!dir.path().join("evil.txt").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn extract_rar_entries_cancels_inflight_child_promptly() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+        use std::time::{Duration, Instant};
+
+        let dir = tempfile::tempdir().unwrap();
+        let fake_unrar = dir.path().join("fake_unrar.sh");
+        {
+            std::fs::write(&fake_unrar, "#!/bin/sh\nsleep 5\nprintf 'abc'\n").unwrap();
+            let mut perms = std::fs::metadata(&fake_unrar).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&fake_unrar, perms).unwrap();
+        }
+
+        let cfg = AppConfig {
+            unrar_bin: Some(fake_unrar),
+            ..Default::default()
+        };
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        let handle = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::Release);
+        });
+
+        let start = Instant::now();
+        let err = extract_rar_entries(
+            &cfg,
+            Path::new("dummy.cbr"),
+            &["001.jpg".to_string()],
+            &dir.path().join("out"),
+            Some(cancel.as_ref()),
+        )
+        .unwrap_err();
+        let elapsed = start.elapsed();
+        let _ = handle.join();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        assert!(
+            elapsed < Duration::from_millis(1500),
+            "expected prompt inflight CBR cancel, took {elapsed:?}"
+        );
     }
 }

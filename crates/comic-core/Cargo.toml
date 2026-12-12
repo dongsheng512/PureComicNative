@@ -29,6 +29,7 @@ base64 = { workspace = true }
 mobi = { workspace = true }
 rayon = { workspace = true }
 num_cpus = { workspace = true }
+libc = { workspace = true }
 
 [target.'cfg(target_os = "macos")'.build-dependencies]
 cc = "1"

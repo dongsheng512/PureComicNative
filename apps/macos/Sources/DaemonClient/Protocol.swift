@@ -27,6 +27,7 @@ public enum DaemonClientError: Error, LocalizedError, Sendable, Equatable {
     case binaryNotFound(String)
     case notRunning
     case processExited(Int32)
+    case timedOut(method: String, seconds: TimeInterval)
     case invalidResponse(String)
     case protocolVersionMismatch(expected: Int, actual: Int)
     case rpc(DaemonRpcError)
@@ -39,6 +40,8 @@ public enum DaemonClientError: Error, LocalizedError, Sendable, Equatable {
             return "purecomic-daemon 未运行"
         case .processExited(let status):
             return "purecomic-daemon 意外退出 (exit \(status))"
+        case .timedOut(let method, let seconds):
+            return "守护进程响应超时 (\(method)，超过 \(Int(max(1, seconds.rounded()))) 秒)"
         case .invalidResponse(let msg):
             return "无效的守护进程响应: \(msg)"
         case .protocolVersionMismatch(let expected, let actual):

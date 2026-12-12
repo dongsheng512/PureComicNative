@@ -164,4 +164,83 @@ struct DaemonClientTests {
         let aliveCheck = Darwin.kill(ping.pid, 0)
         #expect(aliveCheck != 0)
     }
+
+    private func makeHangingScript(in dir: URL) throws -> URL {
+        let script = dir.appendingPathComponent("hang-daemon.sh")
+        let body = "#!/bin/sh\ncat >/dev/null\n"
+        try Data(body.utf8).write(to: script)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: script.path)
+        return script
+    }
+
+    @Test("RPC call times out when daemon hangs and cleans up pending entry")
+    func rpcCallTimesOutWhenDaemonHangs() async throws {
+        let tempWork = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-swift-timeout-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempWork, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempWork) }
+
+        let bin = try makeHangingScript(in: tempWork)
+        let client = DaemonClient(
+            binaryURL: bin,
+            workRoot: tempWork,
+            defaultRequestTimeout: 0.25
+        )
+        try await client.start()
+
+        do {
+            _ = try await client.ping()
+            Issue.record("Expected timedOut error")
+        } catch let error as DaemonClientError {
+            #expect(error == .timedOut(method: "system.ping", seconds: 0.25))
+        }
+        #expect(await client.pendingRequestCount() == 0)
+        await client.stop()
+    }
+
+    @Test("RPC call propagates Swift Task cancellation and cleans up pending entry")
+    func rpcCallPropagatesTaskCancellation() async throws {
+        let tempWork = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-swift-cancel-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempWork, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempWork) }
+
+        let bin = try makeHangingScript(in: tempWork)
+        let client = DaemonClient(
+            binaryURL: bin,
+            workRoot: tempWork,
+            defaultRequestTimeout: 30
+        )
+        try await client.start()
+
+        let task = Task {
+            try await client.ping()
+        }
+        try await Task.sleep(for: .milliseconds(60))
+        task.cancel()
+
+        do {
+            _ = try await task.value
+            Issue.record("Expected CancellationError")
+        } catch is CancellationError {
+            // Expected
+        }
+        #expect(await client.pendingRequestCount() == 0)
+        await client.stop()
+    }
+
+    @Test("AppTerminationPolicy protects active whole-book, reader AI, and batch import work")
+    func terminationPolicyProtectsActiveJobs() {
+        #expect(AppTerminationPolicy.shouldTerminateAfterLastWindowClosed(wholeBookJobs: 0, readerEnhancing: false, libraryImporting: false) == true)
+        #expect(AppTerminationPolicy.shouldConfirmQuit(wholeBookJobs: 0, readerEnhancing: false, libraryImporting: false) == false)
+        #expect(AppTerminationPolicy.shutdownGraceTimeout(hasActiveWork: false) == 0.35)
+
+        #expect(AppTerminationPolicy.shouldTerminateAfterLastWindowClosed(wholeBookJobs: 2) == false)
+        #expect(AppTerminationPolicy.shouldTerminateAfterLastWindowClosed(wholeBookJobs: 0, readerEnhancing: true, libraryImporting: false) == false)
+        #expect(AppTerminationPolicy.shouldTerminateAfterLastWindowClosed(wholeBookJobs: 0, readerEnhancing: false, libraryImporting: true) == false)
+        #expect(AppTerminationPolicy.shouldConfirmQuit(wholeBookJobs: 0, readerEnhancing: true, libraryImporting: false) == true)
+        #expect(AppTerminationPolicy.shouldConfirmQuit(wholeBookJobs: 0, readerEnhancing: false, libraryImporting: true) == true)
+        #expect(AppTerminationPolicy.shutdownGraceTimeout(hasActiveWork: true) >= 7.0)
+        #expect(AppTerminationPolicy.shutdownGraceTimeout(activeWholeBookJobs: 2) >= 7.0)
+    }
 }

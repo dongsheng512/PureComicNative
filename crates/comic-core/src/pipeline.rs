@@ -2,7 +2,7 @@
 //!
 //! Locking rule: never hold `manifest` write lock across long blocking work.
 
-use crate::archive::{self, export_job_with_progress, extract_to_workdir};
+use crate::archive::{self, export_job_with_progress_and_cancel, extract_to_workdir};
 use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::estimate::assert_disk_ok;
@@ -84,6 +84,45 @@ pub async fn run_job(
     cancel: CancellationToken,
     on_progress: Option<ProgressCallback>,
 ) -> AppResult<()> {
+    let res = run_job_inner(
+        manifest.clone(),
+        engine,
+        cfg,
+        gpu,
+        cancel,
+        on_progress.clone(),
+    )
+    .await;
+    if let Err(ref e) = res {
+        if e.code != crate::error::ErrorCode::Cancelled {
+            let mut m = manifest.write().await;
+            if !matches!(
+                m.state,
+                JobState::Failed | JobState::Cancelled | JobState::Completed
+            ) {
+                m.state = JobState::Failed;
+                m.error = Some(e.clone());
+                m.stats.eta_sec = None;
+                m.stats.finished_at = Some(Utc::now());
+                m.last_message = Some(e.message.clone());
+                let _ = m.save();
+                if let Some(cb) = &on_progress {
+                    cb(ProgressEvent::from_manifest(&m, "failed", None));
+                }
+            }
+        }
+    }
+    res
+}
+
+async fn run_job_inner(
+    manifest: Arc<RwLock<JobManifest>>,
+    engine: Arc<dyn UpscaleEngine>,
+    cfg: AppConfig,
+    gpu: GpuLock,
+    cancel: CancellationToken,
+    on_progress: Option<ProgressCallback>,
+) -> AppResult<()> {
     let emit_cb = on_progress.clone();
     let emit = move |m: &JobManifest, stage: &str, cur: Option<String>| {
         if let Some(cb) = &emit_cb {
@@ -101,7 +140,7 @@ pub async fn run_job(
     }
 
     if cancel.is_cancelled() {
-        return mark_cancelled(&manifest).await;
+        return mark_cancelled(&manifest, &on_progress).await;
     }
 
     {
@@ -121,7 +160,7 @@ pub async fn run_job(
     }
 
     if cancel.is_cancelled() {
-        return mark_cancelled(&manifest).await;
+        return mark_cancelled(&manifest, &on_progress).await;
     }
 
     // --- Extract (skip if this is a resume and pages are already on disk) ---
@@ -239,7 +278,7 @@ pub async fn run_job(
             extract_cancel.store(true, std::sync::atomic::Ordering::SeqCst);
             cancel_watcher.abort();
             let _ = extract_handle.await;
-            return mark_cancelled(&manifest).await;
+            return mark_cancelled(&manifest, &on_progress).await;
         }
         cancel_watcher.abort();
 
@@ -248,7 +287,7 @@ pub async fn run_job(
             .map_err(|e| AppError::internal(format!("extract join: {e}")))?;
 
         if cancel.is_cancelled() {
-            return mark_cancelled(&manifest).await;
+            return mark_cancelled(&manifest, &on_progress).await;
         }
 
         let working = extract_result?;
@@ -264,7 +303,7 @@ pub async fn run_job(
     }
 
     if cancel.is_cancelled() {
-        return mark_cancelled(&manifest).await;
+        return mark_cancelled(&manifest, &on_progress).await;
     }
 
     // --- Enhance (directory batch by default — much faster than per-page process spawn) ---
@@ -281,7 +320,7 @@ pub async fn run_job(
 
     // GPU 锁不再整本持有：enhance_directory_batch 按组持锁，组间让出给阅读器增强
     if cancel.is_cancelled() {
-        return mark_cancelled(&manifest).await;
+        return mark_cancelled(&manifest, &on_progress).await;
     }
 
     let page_count = {
@@ -415,28 +454,44 @@ pub async fn run_job(
     match enhance_res {
         Ok(()) => {}
         Err(e) if e.code == crate::error::ErrorCode::Cancelled || cancel.is_cancelled() => {
-            return mark_cancelled(&manifest).await;
+            return mark_cancelled(&manifest, &on_progress).await;
         }
         Err(e) => return Err(e),
     }
 
     if cancel.is_cancelled() {
-        return mark_cancelled(&manifest).await;
+        return mark_cancelled(&manifest, &on_progress).await;
     }
 
-    // 全败判定：读 guard 必须先释放再取写锁——tokio RwLock 嵌套等待会自死锁
-    let all_failed = {
+    // 完整性判定：必须全部页都增强成功才允许打包标 Completed，禁止对缺页任务静默标完成
+    let (pages_done, pages_total, failed_pages) = {
         let m = manifest.read().await;
-        m.stats.pages_done == 0 && m.stats.pages_total > 0
+        let failed = m
+            .pages
+            .iter()
+            .filter(|p| p.status == PageStatus::Failed)
+            .count() as u32;
+        (m.stats.pages_done, m.stats.pages_total, failed)
     };
-    if all_failed {
+    if pages_total > 0 && pages_done < pages_total {
+        let msg = if pages_done == 0 {
+            "全部页增强失败".to_string()
+        } else {
+            let err_pages = failed_pages.max(pages_total.saturating_sub(pages_done));
+            format!(
+                "部分页面增强失败（已完成 {pages_done}/{pages_total} 页，失败 {err_pages} 页），已中止打包，可重试续跑剩余页"
+            )
+        };
+        let err = AppError::internal(msg.clone());
         let mut m = manifest.write().await;
         m.state = JobState::Failed;
-        m.error = Some(AppError::internal("全部页增强失败"));
+        m.error = Some(err.clone());
+        m.last_message = Some(msg);
         m.stats.eta_sec = None;
         m.stats.finished_at = Some(Utc::now());
         m.save()?;
-        return Err(AppError::internal("全部页增强失败"));
+        emit(&m, "failed", None);
+        return Err(err);
     }
 
     {
@@ -449,13 +504,19 @@ pub async fn run_job(
         emit(&m, "repack", None);
     }
 
-    // If user cancelled after enhance but output already exists, still complete.
-    // If cancel before pack and no output yet — still try to finish packing (work is done).
     let export_snapshot = {
         let m = manifest.read().await;
         m.clone()
     };
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ExtractTick>();
+    let export_cancel = Arc::new(std::sync::atomic::AtomicBool::new(cancel.is_cancelled()));
+    let export_cancel_flag = export_cancel.clone();
+    let export_cancel_token = cancel.clone();
+    let cancel_watcher = tokio::spawn(async move {
+        export_cancel_token.cancelled().await;
+        export_cancel_flag.store(true, std::sync::atomic::Ordering::SeqCst);
+    });
+    let export_cancel_worker = export_cancel.clone();
     let export_result = tokio::task::spawn_blocking(move || {
         let tx = tx.clone();
         let mut cb = move |done: u32, total: u32, name: &str| {
@@ -465,9 +526,10 @@ pub async fn run_job(
                 current: Some(name.to_string()),
             });
         };
-        export_job_with_progress(
+        export_job_with_progress_and_cancel(
             &export_snapshot,
             Some(&mut cb as &mut archive::ExportProgressCb<'_>),
+            Some(&export_cancel_worker),
         )
     });
 
@@ -494,6 +556,7 @@ pub async fn run_job(
         }
     }
 
+    cancel_watcher.abort();
     let export_result = export_result.await;
 
     match export_result {
@@ -507,9 +570,12 @@ pub async fn run_job(
             m.stats.finished_at = Some(Utc::now());
             m.refresh_stats();
             m.save()?;
-            emit(&m, "repack", None);
+            emit(&m, "done", None);
             info!(job = %m.job_id, "completed");
             Ok(())
+        }
+        Ok(Err(e)) if e.code == crate::error::ErrorCode::Cancelled || cancel.is_cancelled() => {
+            mark_cancelled(&manifest, &on_progress).await
         }
         Ok(Err(e)) => {
             error!(?e, "export failed");
@@ -518,14 +584,16 @@ pub async fn run_job(
                 let mut m = manifest.write().await;
                 if crate::job::heal_if_output_ready(&mut m) {
                     m.save()?;
-                    emit(&m, "repack", None);
+                    emit(&m, "done", None);
                     info!(job = %m.job_id, "completed via existing output after export err");
                     return Ok(());
                 }
                 m.state = JobState::Failed;
                 m.error = Some(e.clone());
+                m.stats.eta_sec = None;
                 m.stats.finished_at = Some(Utc::now());
                 m.save()?;
+                emit(&m, "failed", None);
             }
             Err(e)
         }
@@ -534,14 +602,16 @@ pub async fn run_job(
             let mut m = manifest.write().await;
             if crate::job::heal_if_output_ready(&mut m) {
                 m.save()?;
-                emit(&m, "repack", None);
+                emit(&m, "done", None);
                 return Ok(());
             }
             let e = AppError::internal(format!("export join: {join_err}"));
             m.state = JobState::Failed;
             m.error = Some(e.clone());
+            m.stats.eta_sec = None;
             m.stats.finished_at = Some(Utc::now());
             m.save()?;
+            emit(&m, "failed", None);
             Err(e)
         }
     }
@@ -1190,7 +1260,10 @@ fn scan_match_output(out_dir: &Path, page: &PageRecord) -> Option<PathBuf> {
     None
 }
 
-async fn mark_cancelled(manifest: &Arc<RwLock<JobManifest>>) -> AppResult<()> {
+async fn mark_cancelled(
+    manifest: &Arc<RwLock<JobManifest>>,
+    on_progress: &Option<ProgressCallback>,
+) -> AppResult<()> {
     let mut m = manifest.write().await;
     m.state = JobState::Cancelled;
     m.error = Some(AppError::cancelled());
@@ -1198,6 +1271,9 @@ async fn mark_cancelled(manifest: &Arc<RwLock<JobManifest>>) -> AppResult<()> {
     m.stats.finished_at = Some(Utc::now());
     m.refresh_stats();
     m.save()?;
+    if let Some(cb) = on_progress {
+        cb(ProgressEvent::from_manifest(&m, "cancelled", None));
+    }
     warn!(job = %m.job_id, "job cancelled");
     Err(AppError::cancelled())
 }
@@ -1465,5 +1541,158 @@ mod tests {
             "expected ~10s after warmup dropped, got {est}s"
         );
         assert_eq!(eta.estimate(cur, 20, 20), None);
+    }
+
+    #[tokio::test]
+    async fn run_job_emits_done_terminal_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, src) = cfg_book(tmp.path());
+        let manifest = test_manifest(tmp.path(), src, &cfg);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ProgressEvent>::new()));
+        let sink = events.clone();
+        let cb: ProgressCallback = Arc::new(move |ev| {
+            sink.lock().unwrap().push(ev);
+        });
+        run_job(
+            manifest,
+            Arc::new(MockEngine { delay_ms: 0 }),
+            cfg,
+            new_gpu_lock(),
+            CancellationToken::new(),
+            Some(cb),
+        )
+        .await
+        .unwrap();
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.last().map(|e| e.stage.as_str()), Some("done"));
+    }
+
+    #[tokio::test]
+    async fn run_job_emits_cancelled_terminal_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, src) = cfg_book(tmp.path());
+        let manifest = test_manifest(tmp.path(), src, &cfg);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ProgressEvent>::new()));
+        let sink = events.clone();
+        let cb: ProgressCallback = Arc::new(move |ev| {
+            sink.lock().unwrap().push(ev);
+        });
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        let err = run_job(
+            manifest,
+            Arc::new(MockEngine { delay_ms: 0 }),
+            cfg,
+            new_gpu_lock(),
+            cancel,
+            Some(cb),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::Cancelled);
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.last().map(|e| e.stage.as_str()), Some("cancelled"));
+    }
+
+    #[tokio::test]
+    async fn run_job_emits_failed_terminal_event() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut cfg, src) = cfg_book(tmp.path());
+        cfg.forced_free_bytes = Some(1);
+        let manifest = test_manifest(tmp.path(), src, &cfg);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ProgressEvent>::new()));
+        let sink = events.clone();
+        let cb: ProgressCallback = Arc::new(move |ev| {
+            sink.lock().unwrap().push(ev);
+        });
+        let err = run_job(
+            manifest.clone(),
+            Arc::new(MockEngine { delay_ms: 0 }),
+            cfg,
+            new_gpu_lock(),
+            CancellationToken::new(),
+            Some(cb),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.code, ErrorCode::DiskInsufficient);
+        assert_eq!(manifest.read().await.state, JobState::Failed);
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.last().map(|e| e.stage.as_str()), Some("failed"));
+    }
+
+    struct PartialFailEngine;
+
+    #[async_trait::async_trait]
+    impl UpscaleEngine for PartialFailEngine {
+        fn id(&self) -> comic_engines::EngineKind {
+            comic_engines::MockEngine { delay_ms: 0 }.id()
+        }
+
+        fn is_available(&self) -> comic_engines::EngineAvailability {
+            comic_engines::MockEngine { delay_ms: 0 }.is_available()
+        }
+
+        fn status(&self) -> comic_engines::EngineStatus {
+            comic_engines::MockEngine { delay_ms: 0 }.status()
+        }
+
+        async fn list_gpus(
+            &self,
+        ) -> Result<Vec<comic_engines::GpuInfo>, comic_engines::EngineError> {
+            comic_engines::MockEngine { delay_ms: 0 }.list_gpus().await
+        }
+
+        async fn enhance_batch(
+            &self,
+            req: EnhanceBatchRequest,
+            cancel: CancellationToken,
+        ) -> Result<comic_engines::EnhanceBatchResult, comic_engines::EngineError> {
+            let out_dir = match &req {
+                EnhanceBatchRequest::Directory { output_dir, .. } => Some(output_dir.clone()),
+                EnhanceBatchRequest::SingleFile { .. } => None,
+            };
+            let mut res = comic_engines::MockEngine { delay_ms: 0 }
+                .enhance_batch(req, cancel)
+                .await?;
+            if let Some(dir) = out_dir {
+                let _ = std::fs::remove_file(dir.join("00001.png"));
+            }
+            res.pages_ok = 1;
+            res.pages_failed = 1;
+            Ok(res)
+        }
+    }
+
+    #[tokio::test]
+    async fn run_job_marks_failed_on_partial_page_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cfg, src) = cfg_book(tmp.path());
+        let manifest = test_manifest(tmp.path(), src, &cfg);
+        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::<ProgressEvent>::new()));
+        let sink = events.clone();
+        let cb: ProgressCallback = Arc::new(move |ev| {
+            sink.lock().unwrap().push(ev);
+        });
+
+        let err = run_job(
+            manifest.clone(),
+            Arc::new(PartialFailEngine),
+            cfg,
+            new_gpu_lock(),
+            CancellationToken::new(),
+            Some(cb),
+        )
+        .await
+        .unwrap_err();
+        assert!(err.message.contains("部分页面增强失败"));
+
+        let m = manifest.read().await;
+        assert_eq!(m.state, JobState::Failed);
+        assert_eq!(m.stats.pages_done, 1);
+        assert_eq!(m.stats.pages_total, 2);
+        assert!(m.output_path.is_none());
+        let recorded = events.lock().unwrap();
+        assert_eq!(recorded.last().map(|e| e.stage.as_str()), Some("failed"));
     }
 }

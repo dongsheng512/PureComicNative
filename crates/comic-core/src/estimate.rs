@@ -128,6 +128,26 @@ pub fn estimate_disk_usage(
     ))
 }
 
+fn paths_on_same_volume(a: &Path, b: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        match (std::fs::metadata(a), std::fs::metadata(b)) {
+            (Ok(ma), Ok(mb)) => ma.dev() == mb.dev(),
+            _ => true,
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::canonicalize(a)
+            .ok()
+            .and_then(|d| d.components().next().map(|c| c.as_os_str().to_owned()))
+            == std::fs::canonicalize(b)
+                .ok()
+                .and_then(|d| d.components().next().map(|c| c.as_os_str().to_owned()))
+    }
+}
+
 /// Estimate from an existing validate result. Does not open the archive again.
 pub fn estimate_validated(
     path: &Path,
@@ -152,14 +172,7 @@ pub fn estimate_validated(
         let out_dir = output_dir.filter(|p| p.is_dir());
         let out_free = out_dir.and_then(volume_free);
         let same_volume = match (out_dir, out_free) {
-            (Some(dir), Some(_)) => {
-                std::fs::canonicalize(dir)
-                    .ok()
-                    .and_then(|d| d.components().next().map(|c| c.as_os_str().to_owned()))
-                    == std::fs::canonicalize(&cfg.work_root)
-                        .ok()
-                        .and_then(|d| d.components().next().map(|c| c.as_os_str().to_owned()))
-            }
+            (Some(dir), Some(_)) => paths_on_same_volume(dir, &cfg.work_root),
             _ => true,
         };
         if same_volume {
@@ -726,5 +739,26 @@ mod tests {
             ..cfg.clone()
         };
         assert!(assert_disk_ok(&src, EstimateParams::default(), &roomy, None).is_ok());
+    }
+
+    #[test]
+    fn paths_on_same_volume_uses_device_id_not_root_prefix() {
+        let dir = tempfile::tempdir().unwrap();
+        let sub_a = dir.path().join("a");
+        let sub_b = dir.path().join("b");
+        std::fs::create_dir_all(&sub_a).unwrap();
+        std::fs::create_dir_all(&sub_b).unwrap();
+        assert!(paths_on_same_volume(&sub_a, &sub_b));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            let dev_dir = Path::new("/dev");
+            if let (Ok(ma), Ok(mb)) = (std::fs::metadata(&sub_a), std::fs::metadata(dev_dir)) {
+                if ma.dev() != mb.dev() {
+                    assert!(!paths_on_same_volume(&sub_a, dev_dir));
+                }
+            }
+        }
     }
 }

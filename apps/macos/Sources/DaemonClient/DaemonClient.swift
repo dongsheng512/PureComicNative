@@ -54,11 +54,67 @@ private final class PipeLineStream: @unchecked Sendable {
     }
 }
 
+public enum AppTerminationPolicy {
+    public static func hasActiveBackgroundWork(
+        wholeBookJobs: Int,
+        readerEnhancing: Bool,
+        libraryImporting: Bool
+    ) -> Bool {
+        wholeBookJobs > 0 || readerEnhancing || libraryImporting
+    }
+
+    public static func shouldTerminateAfterLastWindowClosed(
+        wholeBookJobs: Int,
+        readerEnhancing: Bool = false,
+        libraryImporting: Bool = false
+    ) -> Bool {
+        !hasActiveBackgroundWork(
+            wholeBookJobs: wholeBookJobs,
+            readerEnhancing: readerEnhancing,
+            libraryImporting: libraryImporting
+        )
+    }
+
+    public static func shouldConfirmQuit(
+        wholeBookJobs: Int,
+        readerEnhancing: Bool = false,
+        libraryImporting: Bool = false
+    ) -> Bool {
+        hasActiveBackgroundWork(
+            wholeBookJobs: wholeBookJobs,
+            readerEnhancing: readerEnhancing,
+            libraryImporting: libraryImporting
+        )
+    }
+
+    public static func shutdownGraceTimeout(hasActiveWork: Bool) -> TimeInterval {
+        hasActiveWork ? 7.0 : 0.35
+    }
+
+    public static func shouldTerminateAfterLastWindowClosed(activeWholeBookJobs: Int) -> Bool {
+        shouldTerminateAfterLastWindowClosed(wholeBookJobs: activeWholeBookJobs)
+    }
+
+    public static func shouldConfirmQuit(activeWholeBookJobs: Int) -> Bool {
+        shouldConfirmQuit(wholeBookJobs: activeWholeBookJobs)
+    }
+
+    public static func shutdownGraceTimeout(activeWholeBookJobs: Int) -> TimeInterval {
+        shutdownGraceTimeout(hasActiveWork: activeWholeBookJobs > 0)
+    }
+}
+
+private struct PendingRequest {
+    let continuation: CheckedContinuation<Data, Error>
+    let timeoutTask: Task<Void, Never>?
+}
+
 public actor DaemonClient {
     private let explicitBinaryURL: URL?
     private let explicitWorkRoot: URL?
     private let explicitResourcesDir: URL?
     private let allowMock: Bool
+    private let defaultRequestTimeout: TimeInterval?
     private let logger = Logger(subsystem: "app.comic.enhance.dev", category: "DaemonClient")
 
     private var process: Process?
@@ -69,7 +125,7 @@ public actor DaemonClient {
     private var stderrTask: Task<Void, Never>?
 
     private var nextRequestId: UInt64 = 1
-    private var pending: [UInt64: CheckedContinuation<Data, Error>] = [:]
+    private var pending: [UInt64: PendingRequest] = [:]
     private var intentionalStop = false
     private var restartCount = 0
     var protocolMismatchError: DaemonClientError?
@@ -82,12 +138,14 @@ public actor DaemonClient {
         binaryURL: URL? = nil,
         workRoot: URL? = nil,
         resourcesDir: URL? = nil,
-        allowMock: Bool = false
+        allowMock: Bool = false,
+        defaultRequestTimeout: TimeInterval? = nil
     ) {
         self.explicitBinaryURL = binaryURL
         self.explicitWorkRoot = workRoot
         self.explicitResourcesDir = resourcesDir
         self.allowMock = allowMock
+        self.defaultRequestTimeout = defaultRequestTimeout
 
         var continuation: AsyncStream<DaemonEvent>.Continuation?
         self.events = AsyncStream { cont in
@@ -104,7 +162,7 @@ public actor DaemonClient {
         try launchProcess()
     }
 
-    public func stop() async {
+    public func stop(graceTimeout: TimeInterval = 0.25) async {
         intentionalStop = true
         protocolMismatchError = nil
         negotiatedProtocolVersion = nil
@@ -120,13 +178,20 @@ public actor DaemonClient {
         }
 
         if let proc, proc.isRunning {
-            // Give the daemon a brief moment to exit cleanly on stdin EOF.
-            let deadline = Date().addingTimeInterval(0.25)
+            // Give the daemon a brief moment to drain & exit cleanly on stdin EOF.
+            let deadline = Date().addingTimeInterval(max(0.05, graceTimeout))
             while proc.isRunning && Date() < deadline {
                 try? await Task.sleep(for: .milliseconds(5))
             }
             if proc.isRunning {
                 proc.terminate()
+                let termDeadline = Date().addingTimeInterval(0.5)
+                while proc.isRunning && Date() < termDeadline {
+                    try? await Task.sleep(for: .milliseconds(5))
+                }
+                if proc.isRunning {
+                    Darwin.kill(proc.processIdentifier, SIGKILL)
+                }
             }
         }
 
@@ -201,11 +266,62 @@ public actor DaemonClient {
 
     // MARK: - Core RPC Transport
 
+    public func pendingRequestCount() -> Int {
+        pending.count
+    }
+
+    public static func defaultTimeout(for method: String) -> TimeInterval {
+        switch method {
+        case "system.ping",
+             "engine.list",
+             "engine.status",
+             "engine.list_gpus",
+             "job.list",
+             "job.get",
+             "job.cancel",
+             "job.probe_resume",
+             "reader.cancel_enhance",
+             "reader.enhance_cache_stats",
+             "reader.lookup_enhance_pages",
+             "library.touch",
+             "library.remove_entry",
+             "system.validate_external_open_path":
+            return 15
+        case let m where m.hasPrefix("library.collection."):
+            return 15
+        case "engine.preview_page",
+             "reader.enhance_pages",
+             "reader.preheat_engine",
+             "reader.prepare_pages",
+             "reader.state",
+             "library.import_paths",
+             "library.add_path",
+             "library.preview_scan",
+             "library.list",
+             "engine.validate_source",
+             "engine.estimate_disk_usage",
+             "job.create",
+             "job.retry",
+             "job.remove",
+             "job.clear_finished",
+             "system.doctor",
+             "system.export_diagnostics":
+            return 180
+        case let m where m.hasPrefix("cache."):
+            return 180
+        default:
+            return 30
+        }
+    }
+
     func call<Params: Encodable, ResultType: Decodable>(
         method: String,
         params: Params,
+        timeout: TimeInterval? = nil,
         as type: ResultType.Type
     ) async throws -> ResultType {
+        try Task.checkCancellation()
+
         if method != "system.ping", let mismatch = protocolMismatchError {
             throw mismatch
         }
@@ -223,18 +339,36 @@ public actor DaemonClient {
 
         let id = nextRequestId
         nextRequestId &+= 1
+        let effectiveTimeout = timeout ?? defaultRequestTimeout ?? Self.defaultTimeout(for: method)
 
         let envelope = RpcRequestEnvelope(id: id, method: method, params: params)
         var payload = try JSONEncoder().encode(envelope)
         payload.append(0x0A) // '\n'
 
-        let responseData: Data = try await withCheckedThrowingContinuation { continuation in
-            pending[id] = continuation
-            do {
-                try stdinHandle.write(contentsOf: payload)
-            } catch {
-                pending.removeValue(forKey: id)
-                continuation.resume(throwing: error)
+        let responseData: Data = try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { continuation in
+                if Task.isCancelled {
+                    continuation.resume(throwing: CancellationError())
+                    return
+                }
+                let timeoutTask = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(effectiveTimeout))
+                    guard !Task.isCancelled else { return }
+                    await self?.failPending(
+                        id: id,
+                        with: DaemonClientError.timedOut(method: method, seconds: effectiveTimeout)
+                    )
+                }
+                pending[id] = PendingRequest(continuation: continuation, timeoutTask: timeoutTask)
+                do {
+                    try stdinHandle.write(contentsOf: payload)
+                } catch {
+                    failPending(id: id, with: error)
+                }
+            }
+        } onCancel: {
+            Task { [weak self] in
+                await self?.failPending(id: id, with: CancellationError())
             }
         }
 
@@ -379,9 +513,7 @@ public actor DaemonClient {
         }
 
         if let id = header.id {
-            if let cont = pending.removeValue(forKey: id) {
-                cont.resume(returning: data)
-            }
+            resolvePending(id: id, data: data)
             return
         }
 
@@ -448,11 +580,24 @@ public actor DaemonClient {
         }
     }
 
+    private func resolvePending(id: UInt64, data: Data) {
+        guard let req = pending.removeValue(forKey: id) else { return }
+        req.timeoutTask?.cancel()
+        req.continuation.resume(returning: data)
+    }
+
+    private func failPending(id: UInt64, with error: Error) {
+        guard let req = pending.removeValue(forKey: id) else { return }
+        req.timeoutTask?.cancel()
+        req.continuation.resume(throwing: error)
+    }
+
     private func failAllPending(with error: Error) {
         let inflight = pending
         pending.removeAll()
-        for (_, cont) in inflight {
-            cont.resume(throwing: error)
+        for (_, req) in inflight {
+            req.timeoutTask?.cancel()
+            req.continuation.resume(throwing: error)
         }
     }
 }

@@ -206,6 +206,55 @@ impl Scheduler {
         *self.on_progress.write().await = Some(cb);
     }
 
+    pub async fn clear_progress_callback(&self) {
+        *self.on_progress.write().await = None;
+    }
+
+    /// Gracefully cancel and drain all in-flight jobs within `timeout` before process exit.
+    pub async fn shutdown(&self, timeout: Duration) {
+        self.cancel_reader_enhance();
+        let lives: Vec<(String, LiveJob)> = {
+            let mut map = self.jobs.write().await;
+            map.drain().collect()
+        };
+        if lives.is_empty() {
+            return;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        for (id, live) in lives {
+            live.cancel.cancel();
+            live.active.store(false, Ordering::Release);
+            if let Ok(mut m) = live.manifest.try_write() {
+                if !matches!(
+                    m.state,
+                    JobState::Completed | JobState::Failed | JobState::Cancelled
+                ) {
+                    m.state = JobState::Cancelling;
+                    let _ = m.save();
+                }
+            }
+            let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+            if remaining.is_zero() {
+                warn!(job = %id, "shutdown: drain budget exhausted");
+                persist_shutdown_timeout_cancelled(&live).await;
+                live.abandoned.store(true, Ordering::Release);
+                continue;
+            }
+            if let Some(handle) = wait_for_worker_handle(&live, remaining).await {
+                let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+                if rem.is_zero() || tokio::time::timeout(rem, handle).await.is_err() {
+                    warn!(job = %id, "shutdown: worker timed out");
+                    persist_shutdown_timeout_cancelled(&live).await;
+                    live.abandoned.store(true, Ordering::Release);
+                }
+            } else {
+                warn!(job = %id, "shutdown: worker handle unavailable");
+                persist_shutdown_timeout_cancelled(&live).await;
+                live.abandoned.store(true, Ordering::Release);
+            }
+        }
+    }
+
     pub fn config(&self) -> &AppConfig {
         &self.cfg
     }
@@ -388,8 +437,16 @@ impl Scheduler {
                         let mut m = manifest_run.write().await;
                         m.state = JobState::Cancelled;
                         m.error = Some(AppError::cancelled());
+                        m.stats.eta_sec = None;
                         m.stats.finished_at = Some(chrono::Utc::now());
                         let _ = m.save();
+                        if let Some(cb) = &on_progress {
+                            cb(crate::job::ProgressEvent::from_manifest(
+                                &m,
+                                "cancelled",
+                                None,
+                            ));
+                        }
                         Err(AppError::cancelled())
                     } else {
                         let _permit = permit;
@@ -743,12 +800,48 @@ impl Scheduler {
         };
 
         let jobs_dir = self.cfg.jobs_dir();
+        let canon_jobs = std::fs::canonicalize(&jobs_dir).unwrap_or_else(|_| jobs_dir.clone());
         let mut dirs: Vec<(String, PathBuf)> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(&jobs_dir) {
             for e in rd.flatten() {
                 let id = e.file_name().to_string_lossy().to_string();
                 let path = e.path();
-                if protect.contains(&id) || !path.is_dir() {
+                if protect.contains(&id)
+                    || crate::security::is_symlink_path(&path)
+                    || !path.is_dir()
+                {
+                    continue;
+                }
+                if validate_job_id(&id).is_err() {
+                    warn!(dir = %id, "skipping non-UUID dir inside jobs_dir during clear_finished_jobs");
+                    continue;
+                }
+                let manifest_path = path.join("manifest.json");
+                if !manifest_path.is_file() || crate::security::is_symlink_path(&manifest_path) {
+                    warn!(job = %id, "skipping dir without valid manifest.json during clear_finished_jobs");
+                    continue;
+                }
+                let Ok(m) = JobManifest::load(&path) else {
+                    warn!(job = %id, "skipping dir with invalid/unowned manifest.json during clear_finished_jobs");
+                    continue;
+                };
+                if m.schema_version != crate::job::MANIFEST_SCHEMA_VERSION || m.job_id != id {
+                    warn!(job = %id, manifest_job_id = %m.job_id, schema = m.schema_version, "skipping dir with mismatched manifest identity");
+                    continue;
+                }
+                if is_active_state(m.state) {
+                    warn!(job = %id, state = ?m.state, "skipping non-terminal manifest dir during clear_finished_jobs");
+                    continue;
+                }
+                let Ok(canon_dir) = std::fs::canonicalize(&path) else {
+                    continue;
+                };
+                let Ok(canon_workdir) = std::fs::canonicalize(&m.workdir) else {
+                    warn!(job = %id, workdir = %m.workdir.display(), "skipping manifest with missing workdir");
+                    continue;
+                };
+                if !canon_dir.starts_with(&canon_jobs) || canon_workdir != canon_dir {
+                    warn!(job = %id, workdir = %m.workdir.display(), "skipping manifest with mismatched or out-of-root workdir");
                     continue;
                 }
                 dirs.push((id, path));
@@ -1121,6 +1214,25 @@ pub(super) fn validate_job_id(job_id: &str) -> AppResult<()> {
         Err(AppError::path_traversal(format!(
             "非法任务 ID（应为 UUID）: {job_id}"
         )))
+    }
+}
+
+async fn persist_shutdown_timeout_cancelled(live: &LiveJob) {
+    let lock_res = tokio::time::timeout(Duration::from_millis(50), live.manifest.write()).await;
+    if let Ok(mut m) = lock_res {
+        if !matches!(
+            m.state,
+            JobState::Completed | JobState::Failed | JobState::Cancelled
+        ) {
+            m.state = JobState::Cancelled;
+            m.error = Some(
+                AppError::cancelled()
+                    .with_detail("应用退出时任务收尾超时，已标记为取消并保留已完成页供续跑"),
+            );
+            m.stats.eta_sec = None;
+            m.stats.finished_at = Some(chrono::Utc::now());
+            let _ = m.save();
+        }
     }
 }
 

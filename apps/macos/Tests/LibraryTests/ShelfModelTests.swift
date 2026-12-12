@@ -86,6 +86,19 @@ struct ShelfModelTests {
         // continueVolume skips missing volumes even if missing has newer timestamp
         let target = ShelfModel.continueVolume(volumes: [unread, reading, missing])
         #expect(target?.id == "r")
+
+        let enhancedFallback = makeEntry(
+            id: "ef",
+            title: "EnhancedOnly",
+            pageCount: 10,
+            lastReadPage: 2,
+            missing: true,
+            outputPath: "/tmp/enhanced.cbz"
+        )
+        #expect(ShelfModel.canOpen(enhancedFallback) == true)
+        #expect(ShelfModel.isEnhancedFallbackOnly(enhancedFallback) == true)
+        #expect(ShelfModel.bookStatus(entry: enhancedFallback, page: enhancedFallback.lastReadPage) == .reading)
+        #expect(ShelfModel.isEnhancedFallbackOnly(missing) == false)
     }
 
     @Test("Sort modes recent, added, title, progress")

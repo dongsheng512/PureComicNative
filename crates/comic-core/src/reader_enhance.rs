@@ -4,7 +4,7 @@ use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::pipeline::GpuLock;
 use crate::preview::{options_from_dto, EnhanceOptionsDto};
-use crate::reader::{extract_original, source_cache_key, ReaderPageFile};
+use crate::reader::{source_cache_key, ReaderPageFile};
 use comic_engines::{EnhanceBatchRequest, UpscaleEngine};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -265,11 +265,20 @@ pub fn reader_input_cap(engine: &str) -> u32 {
 /// Explicit tile is faster than auto-0 on typical Apple / discrete GPUs.
 const READER_TILE: u32 = 512;
 
-pub fn cache_file(cfg: &AppConfig, source: &Path, page_index: u32, sig: &str) -> PathBuf {
+pub fn cache_file_with_key(
+    cfg: &AppConfig,
+    source_key: &str,
+    page_index: u32,
+    sig: &str,
+) -> PathBuf {
     cfg.reader_enhance_dir()
-        .join(source_cache_key(source))
+        .join(source_key)
         .join(sig)
         .join(format!("{page_index:04}.jpg"))
+}
+
+pub fn cache_file(cfg: &AppConfig, source: &Path, page_index: u32, sig: &str) -> PathBuf {
+    cache_file_with_key(cfg, &source_cache_key(source), page_index, sig)
 }
 
 fn touch_mtime(path: &Path) {
@@ -418,12 +427,13 @@ pub fn lookup_pages(
     cfg: &AppConfig,
 ) -> AppResult<Vec<ReaderPageFile>> {
     let sig = cache_signature(options.as_ref())?;
+    let source_key = source_cache_key(source);
     let mut out = Vec::new();
-    let names = crate::reader::listed_pages(source, cfg)
-        .map(|(_, n)| n)
+    let names = crate::reader::listed_pages_with_known_key(source, &source_key, cfg)
+        .map(|(_, _, n)| n)
         .unwrap_or_default();
     for &i in page_indexes {
-        let path = cache_file(cfg, source, i, &sig);
+        let path = cache_file_with_key(cfg, &source_key, i, &sig);
         if cache_ready(&path) {
             touch_mtime(&path);
             let name = names
@@ -843,14 +853,16 @@ pub async fn enhance_pages(
     let cfg_lookup = cfg.clone();
     let indexes = page_indexes.to_vec();
     let sig_lookup = sig.clone();
+    let key_lookup = key.clone();
     let (mut out, mut missing) = tokio::task::spawn_blocking(move || -> AppResult<_> {
-        let names = crate::reader::listed_pages(&source_buf, &cfg_lookup)
-            .map(|(_, n)| n)
-            .unwrap_or_default();
+        let names =
+            crate::reader::listed_pages_with_known_key(&source_buf, &key_lookup, &cfg_lookup)
+                .map(|(_, _, n)| n)
+                .unwrap_or_default();
         let mut out = Vec::with_capacity(indexes.len());
-        let mut missing: Vec<(u32, String, PathBuf, PathBuf)> = Vec::new();
+        let mut missing_targets: Vec<(u32, PathBuf)> = Vec::new();
         for i in indexes {
-            let dest = cache_file(&cfg_lookup, &source_buf, i, &sig_lookup);
+            let dest = cache_file_with_key(&cfg_lookup, &key_lookup, i, &sig_lookup);
             let name = names
                 .get(i as usize)
                 .cloned()
@@ -865,8 +877,17 @@ pub async fn enhance_pages(
                 });
                 continue;
             }
-            let (extracted_name, original) = extract_original(&source_buf, i, &cfg_lookup)?;
-            missing.push((i, extracted_name, original, dest));
+            missing_targets.push((i, dest));
+        }
+        let mut missing: Vec<(u32, String, PathBuf, PathBuf)> =
+            Vec::with_capacity(missing_targets.len());
+        if !missing_targets.is_empty() {
+            let missing_indexes: Vec<u32> = missing_targets.iter().map(|(i, _)| *i).collect();
+            let resolved =
+                crate::reader::resolve_original_pages(&source_buf, &missing_indexes, &cfg_lookup)?;
+            for ((i, dest), page_file) in missing_targets.into_iter().zip(resolved) {
+                missing.push((i, page_file.name, PathBuf::from(page_file.path), dest));
+            }
         }
         Ok((out, missing))
     })
@@ -1160,5 +1181,22 @@ mod tests {
         assert_eq!(prep_jpg, big_jpg);
         assert!(!owned_jpg);
         assert!(!scratch.join("0001-in.png").exists());
+    }
+
+    #[test]
+    fn cache_file_with_key_matches_cache_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("manga");
+        std::fs::create_dir_all(&src).unwrap();
+        std::fs::write(src.join("001.png"), b"x").unwrap();
+        let cfg = AppConfig {
+            work_root: tmp.path().join("work"),
+            ..Default::default()
+        };
+        let key = source_cache_key(&src);
+        assert_eq!(
+            cache_file_with_key(&cfg, &key, 42, "sig"),
+            cache_file(&cfg, &src, 42, "sig")
+        );
     }
 }

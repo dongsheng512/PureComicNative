@@ -116,11 +116,140 @@ struct LibraryFile {
 }
 
 #[derive(Debug, Clone)]
+pub struct LibraryRefreshPatch {
+    pub id: String,
+    pub expected_path: String,
+    pub missing: bool,
+    pub job_id: Option<String>,
+    pub enhance_state: String,
+    pub output_path: Option<String>,
+    pub cover_path: Option<String>,
+    pub cover_len: Option<u64>,
+    pub cover_mtime: Option<u64>,
+}
+
+/// Lock-free disk refresh computation (`missing`, `reconcile_jobs`, `refresh_covers`).
+/// Callers snapshot entries under the store mutex, run this outside the lock,
+/// then apply the resulting patches back under a brief lock.
+pub fn compute_library_refresh(
+    entries: &[LibraryEntry],
+    cover_dir: &Path,
+    jobs_dir: &Path,
+    cfg: &AppConfig,
+) -> Vec<LibraryRefreshPatch> {
+    let mut patches = Vec::new();
+    for orig in entries {
+        let mut e = orig.clone();
+        let mut changed = false;
+
+        let missing = !Path::new(&e.path).exists();
+        if e.missing != missing {
+            e.missing = missing;
+            changed = true;
+        }
+
+        if let Some(out) = e.output_path.clone() {
+            if !Path::new(&out).exists() {
+                e.output_path = None;
+                if e.enhance_state == "completed" {
+                    e.enhance_state = "none".into();
+                }
+                changed = true;
+            }
+        }
+
+        if let Some(job_id) = e.job_id.clone() {
+            if !(e.enhance_state == "completed" && e.output_path.is_some()) {
+                match crate::job::JobManifest::load(&jobs_dir.join(&job_id)) {
+                    Ok(m) => {
+                        let state = m.state.as_str();
+                        if e.enhance_state != state {
+                            e.enhance_state = state.to_string();
+                            changed = true;
+                        }
+                        if m.state == crate::job::JobState::Completed {
+                            if let Some(path) = m.output_path.filter(|p| p.exists()) {
+                                let shown = path.display().to_string();
+                                if e.output_path.as_deref() != Some(shown.as_str()) {
+                                    e.output_path = Some(shown);
+                                    changed = true;
+                                }
+                            }
+                        }
+                    }
+                    Err(_) => {
+                        if e.output_path.is_some() {
+                            if e.enhance_state != "completed" {
+                                e.enhance_state = "completed".into();
+                                changed = true;
+                            }
+                        } else if e.enhance_state != "none" {
+                            e.enhance_state = "none".into();
+                            e.job_id = None;
+                            changed = true;
+                        }
+                    }
+                }
+            }
+        }
+
+        if !e.missing && !cover_is_current(&e) {
+            if let Some(p) = e.cover_path.clone() {
+                let path = Path::new(&p);
+                if cover_looks_real(path) {
+                    remember_cover_stat(&mut e, path);
+                    changed = true;
+                } else if let Ok(c) = ensure_cover(&e, cover_dir, cfg) {
+                    set_cover_path(&mut e, c);
+                    changed = true;
+                }
+            } else if let Ok(c) = ensure_cover(&e, cover_dir, cfg) {
+                set_cover_path(&mut e, c);
+                changed = true;
+            }
+        }
+
+        if changed {
+            patches.push(LibraryRefreshPatch {
+                id: e.id,
+                expected_path: e.path,
+                missing: e.missing,
+                job_id: e.job_id,
+                enhance_state: e.enhance_state,
+                output_path: e.output_path,
+                cover_path: e.cover_path,
+                cover_len: e.cover_len,
+                cover_mtime: e.cover_mtime,
+            });
+        }
+    }
+    patches
+}
+
+#[derive(Debug, Clone)]
 pub struct LibraryStore {
     path: PathBuf,
     cover_dir: PathBuf,
     entries: Vec<LibraryEntry>,
     collections: Vec<LibraryCollection>,
+}
+
+fn backup_corrupt_library_file(path: &Path) -> Option<PathBuf> {
+    let stamp = Utc::now().format("%Y%m%d-%H%M%S");
+    let file_name = path
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("library.json");
+    let mut backup = path.with_file_name(format!("{file_name}.corrupt-{stamp}.bak"));
+    if backup.exists() {
+        let short_id = &uuid::Uuid::new_v4().simple().to_string()[..8];
+        backup = path.with_file_name(format!("{file_name}.corrupt-{stamp}-{short_id}.bak"));
+    }
+    if std::fs::copy(path, &backup).is_ok() {
+        Some(backup)
+    } else {
+        None
+    }
 }
 
 impl LibraryStore {
@@ -130,11 +259,47 @@ impl LibraryStore {
         std::fs::create_dir_all(&cover_dir)?;
         let (entries, collections) = if path.is_file() {
             let data = std::fs::read_to_string(&path)?;
-            let file: LibraryFile = serde_json::from_str(&data).unwrap_or(LibraryFile {
-                version: LIBRARY_VERSION,
-                entries: vec![],
-                collections: vec![],
-            });
+            let file: LibraryFile = match serde_json::from_str(&data) {
+                Ok(parsed) => parsed,
+                Err(e) => {
+                    let corrupt_bak = backup_corrupt_library_file(&path);
+                    let fallback_bak = path.with_extension("json.bak");
+                    if fallback_bak.is_file() {
+                        if let Ok(bak_raw) = std::fs::read_to_string(&fallback_bak) {
+                            if let Ok(recovered) = serde_json::from_str::<LibraryFile>(&bak_raw) {
+                                use std::io::Write;
+                                let tmp = path.with_extension("json.tmp");
+                                let restored_ok = (|| -> std::io::Result<()> {
+                                    let mut f = std::fs::File::create(&tmp)?;
+                                    f.write_all(bak_raw.as_bytes())?;
+                                    f.sync_all()?;
+                                    std::fs::rename(&tmp, &path)?;
+                                    Ok(())
+                                })();
+                                if restored_ok.is_ok() {
+                                    tracing::warn!(
+                                        entries = recovered.entries.len(),
+                                        corrupt_backup = ?corrupt_bak,
+                                        "library.json 损坏，已自动从 library.json.bak 恢复"
+                                    );
+                                    return Ok(Self {
+                                        path,
+                                        cover_dir,
+                                        entries: recovered.entries,
+                                        collections: recovered.collections,
+                                    });
+                                }
+                            }
+                        }
+                    }
+                    let msg = if let Some(bak) = corrupt_bak {
+                        format!("书库索引文件损坏，已保留原文件并备份至 {}", bak.display())
+                    } else {
+                        format!("书库索引文件损坏，已保留原文件未覆盖: {}", path.display())
+                    };
+                    return Err(AppError::internal(msg).with_detail(e.to_string()));
+                }
+            };
             (file.entries, file.collections)
         } else {
             (vec![], vec![])
@@ -148,6 +313,8 @@ impl LibraryStore {
     }
 
     pub fn save(&self) -> AppResult<()> {
+        use std::io::Write;
+
         if let Some(parent) = self.path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -156,8 +323,16 @@ impl LibraryStore {
             entries: self.entries.clone(),
             collections: self.collections.clone(),
         };
+        let encoded = serde_json::to_vec_pretty(&file)?;
         let tmp = self.path.with_extension("json.tmp");
-        std::fs::write(&tmp, serde_json::to_string_pretty(&file)?)?;
+        {
+            let mut f = std::fs::File::create(&tmp)?;
+            f.write_all(&encoded)?;
+            f.sync_all()?;
+        }
+        if self.path.is_file() {
+            let _ = std::fs::copy(&self.path, self.path.with_extension("json.bak"));
+        }
         std::fs::rename(&tmp, &self.path)?;
         Ok(())
     }
@@ -206,6 +381,34 @@ impl LibraryStore {
         &self.entries
     }
 
+    pub fn snapshot_for_refresh(&self) -> (Vec<LibraryEntry>, PathBuf) {
+        (self.entries.clone(), self.cover_dir.clone())
+    }
+
+    pub fn apply_refresh_patches(&mut self, patches: Vec<LibraryRefreshPatch>) -> AppResult<bool> {
+        let mut dirty = false;
+        for patch in patches {
+            if let Some(entry) = self
+                .entries
+                .iter_mut()
+                .find(|e| e.id == patch.id && e.path == patch.expected_path)
+            {
+                entry.missing = patch.missing;
+                entry.job_id = patch.job_id;
+                entry.enhance_state = patch.enhance_state;
+                entry.output_path = patch.output_path;
+                entry.cover_path = patch.cover_path;
+                entry.cover_len = patch.cover_len;
+                entry.cover_mtime = patch.cover_mtime;
+                dirty = true;
+            }
+        }
+        if dirty {
+            self.save()?;
+        }
+        Ok(dirty)
+    }
+
     pub fn refresh_covers(&mut self, cfg: &AppConfig) {
         let mut dirty = false;
         for e in &mut self.entries {
@@ -250,7 +453,6 @@ impl LibraryStore {
         {
             let existing = &mut self.entries[pos];
             existing.missing = !path.exists();
-            existing.last_opened_at = Some(Utc::now());
             existing.path = path.display().to_string();
             // 重新导入时刷新页数（例如原先把 __MACOSX 算进页数）
             if let Ok(v) = archive::validate_source(&path, cfg) {
@@ -303,7 +505,7 @@ impl LibraryStore {
             cover_mtime: None,
             last_read_page: 0,
             added_at: Utc::now(),
-            last_opened_at: Some(Utc::now()),
+            last_opened_at: None,
             job_id: None,
             enhance_state: "none".into(),
             output_path: None,
@@ -744,7 +946,7 @@ impl LibraryStore {
                     cover_mtime: None,
                     last_read_page: 0,
                     added_at: Utc::now(),
-                    last_opened_at: Some(Utc::now()),
+                    last_opened_at: None,
                     job_id: None,
                     enhance_state: "none".into(),
                     output_path: None,
@@ -781,7 +983,6 @@ impl LibraryStore {
                 } => {
                     let e = &mut self.entries[existing_idx];
                     e.missing = !Path::new(&new_path).exists();
-                    e.last_opened_at = Some(Utc::now());
                     e.path = new_path;
                     e.kind = new_kind;
                     e.page_count = new_page_count;
@@ -1481,5 +1682,173 @@ mod tests {
         }
         let reopened = LibraryStore::open(&cfg).unwrap();
         assert_eq!(reopened.entries().len(), 4);
+    }
+
+    #[test]
+    fn corrupt_library_json_errors_and_creates_backup_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        std::fs::create_dir_all(cfg.library_path().parent().unwrap()).unwrap();
+        let raw_corrupt = "{ invalid json !!!";
+        std::fs::write(cfg.library_path(), raw_corrupt).unwrap();
+
+        let err = LibraryStore::open(&cfg).unwrap_err();
+        assert!(err.message.contains("书库索引文件损坏"));
+        assert_eq!(
+            std::fs::read_to_string(cfg.library_path()).unwrap(),
+            raw_corrupt
+        );
+
+        let lib_path = cfg.library_path();
+        let parent = lib_path.parent().unwrap();
+        let backups: Vec<_> = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("library.json.corrupt-") && name.ends_with(".bak")
+            })
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(backups[0].path()).unwrap(),
+            raw_corrupt
+        );
+    }
+
+    #[test]
+    fn import_and_reimport_do_not_overwrite_last_opened_at() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        let book_a = tmp.path().join("book_a");
+        let book_b = tmp.path().join("book_b");
+        std::fs::create_dir_all(&book_a).unwrap();
+        std::fs::create_dir_all(&book_b).unwrap();
+        write_tiny_png(&book_a.join("001.png"));
+        write_tiny_png(&book_b.join("001.png"));
+
+        let mut store = LibraryStore::open(&cfg).unwrap();
+        let entry_a = store.upsert_path(&book_a, &cfg).unwrap();
+        assert!(entry_a.last_opened_at.is_none());
+
+        store.touch(&book_a, Some(1)).unwrap();
+        let opened_stamp = store
+            .entries()
+            .iter()
+            .find(|e| e.id == entry_a.id)
+            .unwrap()
+            .last_opened_at
+            .expect("touch should set last_opened_at");
+
+        // 批量导入未读新书 B + 重复导入已读 A
+        let res = store
+            .import_paths(&[book_a.clone(), book_b.clone()], &cfg)
+            .unwrap();
+        assert_eq!(res.added, 1);
+        assert_eq!(res.existed, 1);
+
+        // 单独重新 upsert A 也不得改写其已有的 last_opened_at
+        let _ = store.upsert_path(&book_a, &cfg).unwrap();
+
+        let listed = store.list();
+        assert_eq!(listed[0].id, entry_a.id);
+        assert_eq!(listed[0].last_opened_at, Some(opened_stamp));
+        assert!(listed[1].last_opened_at.is_none());
+    }
+
+    #[test]
+    fn two_phase_library_refresh_syncs_missing_jobs_and_covers_without_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        let book = tmp.path().join("book_refresh");
+        std::fs::create_dir_all(&book).unwrap();
+        write_tiny_png(&book.join("001.png"));
+
+        let mut store = LibraryStore::open(&cfg).unwrap();
+        let entry = store.upsert_path(&book, &cfg).unwrap();
+        let missing_out = tmp.path().join("gone.cbz");
+        std::fs::write(&missing_out, b"x").unwrap();
+        store
+            .attach_job(
+                &book,
+                "job-x",
+                "completed",
+                Some(missing_out.to_str().unwrap()),
+            )
+            .unwrap();
+        std::fs::remove_file(&missing_out).unwrap();
+        if let Some(cover) = &entry.cover_path {
+            let _ = std::fs::remove_file(cover);
+        }
+
+        let (snap, cover_dir) = store.snapshot_for_refresh();
+        let patches = compute_library_refresh(&snap, &cover_dir, &cfg.jobs_dir(), &cfg);
+        assert!(!patches.is_empty());
+        assert!(store.apply_refresh_patches(patches).unwrap());
+
+        let updated = store.entries().iter().find(|e| e.id == entry.id).unwrap();
+        assert!(updated.output_path.is_none());
+        assert_eq!(updated.enhance_state, "none");
+        assert!(updated
+            .cover_path
+            .as_deref()
+            .is_some_and(|p| Path::new(p).is_file()));
+    }
+
+    #[test]
+    fn corrupt_library_json_recovers_from_valid_bak_and_keeps_corrupt_backup() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        let book = tmp.path().join("book_bak");
+        std::fs::create_dir_all(&book).unwrap();
+        write_tiny_png(&book.join("001.png"));
+
+        {
+            let mut store = LibraryStore::open(&cfg).unwrap();
+            let _ = store.upsert_path(&book, &cfg).unwrap();
+            // 第二次 save 产生 library.json.bak
+            store.save().unwrap();
+        }
+        assert!(cfg.library_path().with_extension("json.bak").is_file());
+
+        // 破坏主文件 library.json
+        let raw_corrupt = "{ broken primary json";
+        std::fs::write(cfg.library_path(), raw_corrupt).unwrap();
+
+        let recovered = LibraryStore::open(&cfg).unwrap();
+        assert_eq!(recovered.entries().len(), 1);
+        assert_eq!(recovered.entries()[0].title, "book_bak");
+
+        let lib_path = cfg.library_path();
+        let parent = lib_path.parent().unwrap();
+        let corrupt_baks: Vec<_> = std::fs::read_dir(parent)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| {
+                let name = e.file_name().to_string_lossy().into_owned();
+                name.starts_with("library.json.corrupt-") && name.ends_with(".bak")
+            })
+            .collect();
+        assert_eq!(corrupt_baks.len(), 1);
+        assert_eq!(
+            std::fs::read_to_string(corrupt_baks[0].path()).unwrap(),
+            raw_corrupt
+        );
+    }
+
+    #[test]
+    fn corrupt_library_json_and_corrupt_bak_errors_without_overwriting() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        std::fs::create_dir_all(cfg.library_path().parent().unwrap()).unwrap();
+        std::fs::write(cfg.library_path(), "{ bad primary").unwrap();
+        std::fs::write(cfg.library_path().with_extension("json.bak"), "{ bad bak").unwrap();
+
+        let err = LibraryStore::open(&cfg).unwrap_err();
+        assert!(err.message.contains("书库索引文件损坏"));
+        assert_eq!(
+            std::fs::read_to_string(cfg.library_path()).unwrap(),
+            "{ bad primary"
+        );
     }
 }

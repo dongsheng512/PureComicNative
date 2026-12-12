@@ -33,26 +33,64 @@ extension ReaderViewModel {
     }
 
     func ensurePagesLoaded(_ indexes: [Int]) async {
+        let gen = sessionGeneration
+        let src = sourcePath
+        let jid = jobId
         let missing = indexes.filter { originalFiles[$0] == nil }.map { UInt32($0) }
         if !missing.isEmpty {
             do {
                 let files = try await client.prepareReaderPages(
-                    source: sourcePath,
-                    jobId: jobId,
+                    source: src,
+                    jobId: jid,
                     pageIndexes: missing,
                     preferOriginal: false
                 )
+                guard sessionGeneration == gen, sourcePath == src else { return }
                 for file in files {
                     originalFiles[Int(file.index)] = file
                 }
             } catch {
+                guard sessionGeneration == gen, sourcePath == src else { return }
                 errorMessage = error.localizedDescription
             }
+        }
+        guard sessionGeneration == gen, sourcePath == src else { return }
+        if viewMode == .webtoon {
+            await probeWebtoonPixelSizes(indexes: indexes, gen: gen, src: src)
+            guard sessionGeneration == gen, sourcePath == src else { return }
         }
         await decodePages(indexes)
     }
 
+    private func probeWebtoonPixelSizes(indexes: [Int], gen: UInt64, src: String) async {
+        let targets: [(Int, String)] = indexes.compactMap { idx in
+            guard pixelSizes[idx] == nil, let file = originalFiles[idx] else { return nil }
+            return (idx, file.path)
+        }
+        guard !targets.isEmpty else { return }
+        let probed = await withTaskGroup(of: (Int, CGSize?).self) { group in
+            for (idx, path) in targets {
+                group.addTask(priority: .userInitiated) {
+                    (idx, ImageIODecoder.readPixelSize(url: URL(fileURLWithPath: path)))
+                }
+            }
+            var out: [(Int, CGSize?)] = []
+            for await pair in group {
+                out.append(pair)
+            }
+            return out
+        }
+        guard sessionGeneration == gen, sourcePath == src else { return }
+        for (idx, size) in probed {
+            if let size, pixelSizes[idx] == nil {
+                pixelSizes[idx] = size
+            }
+        }
+    }
+
     func decodePages(_ indexes: [Int]) async {
+        let gen = sessionGeneration
+        let src = sourcePath
         let maxPx = ReaderCanvasMath.targetDecodeMaxPixel(
             viewportMaxPixel: viewportMaxPixel,
             zoomScale: zoomScale,
@@ -102,6 +140,7 @@ extension ReaderViewModel {
                 }
                 return collected
             }
+            guard sessionGeneration == gen, sourcePath == src else { return }
             for (idx, size, cg) in results {
                 if let size, pixelSizes[idx] == nil {
                     pixelSizes[idx] = size
@@ -123,6 +162,8 @@ extension ReaderViewModel {
 
     func generateInstantPreviews(for indexes: [Int]) {
         guard aiEnhanceOn, MetalInstantEnhancer.shared.isAvailable else { return }
+        let gen = sessionGeneration
+        let src = sourcePath
         let targets: [(Int, CGImage)] = indexes.compactMap { idx in
             guard enhancedImages[idx] == nil,
                   instantPreviewImages[idx] == nil,
@@ -147,7 +188,10 @@ extension ReaderViewModel {
                 }
                 return out
             }
-            guard let self, self.aiEnhanceOn else { return }
+            guard let self,
+                  self.aiEnhanceOn,
+                  self.sessionGeneration == gen,
+                  self.sourcePath == src else { return }
             var updated = false
             for (idx, cg) in enhanced {
                 if let cg, self.enhancedImages[idx] == nil {
@@ -171,6 +215,8 @@ extension ReaderViewModel {
     }
 
     func decodeEnhancedPages(_ indexes: [Int]) async {
+        let gen = sessionGeneration
+        let src = sourcePath
         let maxPx = ReaderCanvasMath.targetDecodeMaxPixel(
             viewportMaxPixel: viewportMaxPixel,
             zoomScale: zoomScale,
@@ -214,6 +260,7 @@ extension ReaderViewModel {
                 }
                 return collected
             }
+            guard sessionGeneration == gen, sourcePath == src else { return }
             for (idx, cg) in results {
                 if let cg {
                     enhancedImages[idx] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -252,12 +299,17 @@ extension ReaderViewModel {
         pendingThumbnailIndexes.insert(index)
         thumbnailBatchTask?.cancel()
 
+        let gen = sessionGeneration
         let src = sourcePath
         let jid = jobId
         let center = pageIndex
         thumbnailBatchTask = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .milliseconds(35))
-            guard !Task.isCancelled, let self, !self.pendingThumbnailIndexes.isEmpty else { return }
+            guard !Task.isCancelled,
+                  let self,
+                  self.sessionGeneration == gen,
+                  self.sourcePath == src,
+                  !self.pendingThumbnailIndexes.isEmpty else { return }
             let batch = self.pendingThumbnailIndexes.sorted()
             self.pendingThumbnailIndexes.removeAll()
 
@@ -269,12 +321,17 @@ extension ReaderViewModel {
                     pageIndexes: missingFiles,
                     preferOriginal: false
                 ) {
+                    guard !Task.isCancelled,
+                          self.sessionGeneration == gen,
+                          self.sourcePath == src else { return }
                     for f in files {
                         self.originalFiles[Int(f.index)] = f
                     }
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  self.sessionGeneration == gen,
+                  self.sourcePath == src else { return }
 
             let thumbWork: [(Int, String)] = batch.compactMap { idx in
                 guard self.thumbnailImages[idx] == nil, let file = self.originalFiles[idx] else { return nil }
@@ -310,6 +367,9 @@ extension ReaderViewModel {
                     }
                     return collected
                 }
+                guard !Task.isCancelled,
+                      self.sessionGeneration == gen,
+                      self.sourcePath == src else { return }
                 for (idx, cg) in decoded {
                     if let cg {
                         self.thumbnailImages[idx] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
@@ -351,6 +411,7 @@ extension ReaderViewModel {
         let neighborDecode = decodeTargets.filter { originalImages[$0] == nil }
         guard !neededFiles.isEmpty || !neighborDecode.isEmpty else { return }
 
+        let gen = sessionGeneration
         let src = sourcePath
         let jid = jobId
         preloadTask = Task { [weak self] in
@@ -362,12 +423,17 @@ extension ReaderViewModel {
                     pageIndexes: neededFiles,
                     preferOriginal: false
                 ) {
+                    guard !Task.isCancelled,
+                          self.sessionGeneration == gen,
+                          self.sourcePath == src else { return }
                     for f in files {
                         self.originalFiles[Int(f.index)] = f
                     }
                 }
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled,
+                  self.sessionGeneration == gen,
+                  self.sourcePath == src else { return }
             let toDecode = decodeTargets.filter { self.originalImages[$0] == nil }
             if !toDecode.isEmpty {
                 await self.decodePages(toDecode)

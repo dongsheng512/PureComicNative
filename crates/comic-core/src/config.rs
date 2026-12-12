@@ -43,7 +43,9 @@ pub struct AppConfig {
     pub enhance_concurrency: usize,
     /// waifu2x `-j load:proc:save` thread string. Empty = auto from CPU count.
     pub waifu2x_jobs: String,
-    /// Extract convert parallelism (rayon). 0 = num_cpus.
+    /// Extract convert parallelism (rayon) for parallel-capable stages
+    /// (Folder / PDF / MOBI / CBR); ZIP/EPUB/7Z stay sequential due to single-stream archive I/O.
+    /// 0 = num_cpus.
     pub extract_concurrency: usize,
     /// When false (packaged release), never silently swap in the mock engine.
     #[serde(default = "default_true")]

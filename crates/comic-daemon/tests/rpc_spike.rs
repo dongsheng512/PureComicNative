@@ -319,3 +319,73 @@ fn jobs_cache_and_diagnostics_rpc() {
     drop(stdin);
     let _ = child.wait();
 }
+
+#[test]
+fn daemon_eof_drains_active_job_cleanly() {
+    let work = tempfile::tempdir().expect("work tempdir");
+    let src = tempfile::tempdir().expect("src tempdir");
+    let out = tempfile::tempdir().expect("out tempdir");
+    for i in 0..16 {
+        std::fs::write(src.path().join(format!("{i:02}.png")), TINY_PNG).unwrap();
+    }
+
+    let bin = env!("CARGO_BIN_EXE_purecomic-daemon");
+    let mut child = Command::new(bin)
+        .arg("--work-root")
+        .arg(work.path())
+        .arg("--allow-mock")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("spawn purecomic-daemon");
+
+    let mut stdin = child.stdin.take().unwrap();
+    let mut reader = BufReader::new(child.stdout.take().unwrap());
+    let mut ready_line = String::new();
+    reader.read_line(&mut ready_line).unwrap();
+
+    let created = rpc_call(
+        &mut stdin,
+        &mut reader,
+        1,
+        "job.create",
+        json!({
+            "source": src.path(),
+            "output": {
+                "dir": out.path(),
+                "container": "folder",
+                "imageFormat": "png"
+            },
+            "enhance": { "scale": 2 }
+        }),
+    );
+    let job_id = created["result"]["jobId"]
+        .as_str()
+        .expect("jobId string")
+        .to_string();
+
+    // Immediately close stdin while job is active; daemon must drain and exit cleanly.
+    drop(stdin);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().expect("try_wait") {
+            assert!(status.success(), "expected clean exit, got {status}");
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "purecomic-daemon did not drain active job and exit within 5s"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    let manifest_path = work.path().join("jobs").join(&job_id).join("manifest.json");
+    let raw = std::fs::read_to_string(&manifest_path).expect("manifest.json must exist");
+    let parsed: Value = serde_json::from_str(&raw).expect("manifest.json must be valid JSON");
+    let state = parsed["state"].as_str().unwrap_or_default();
+    assert!(
+        state == "cancelled" || state == "completed",
+        "expected terminal manifest state after EOF drain, got {state:?}"
+    );
+}

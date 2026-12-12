@@ -93,6 +93,7 @@ public final class ReaderViewModel {
     var thumbnailBatchTask: Task<Void, Never>?
     var pendingThumbnailIndexes: Set<Int> = []
     var aiGeneration: UInt64 = 0
+    var sessionGeneration: UInt64 = 0
     var inFlightAiPages: Set<Int> = []
     var inFlightAiSignature: String = ""
     var needsAiResyncAfterInFlight = false
@@ -202,6 +203,22 @@ public final class ReaderViewModel {
         title: String,
         jobId: String?
     ) async {
+        sessionGeneration &+= 1
+        let sessionGen = sessionGeneration
+        aiGeneration &+= 1
+        preloadTask?.cancel()
+        preloadTask = nil
+        aiSyncTask?.cancel()
+        aiSyncTask = nil
+        touchTask?.cancel()
+        touchTask = nil
+        thumbnailBatchTask?.cancel()
+        thumbnailBatchTask = nil
+        pendingThumbnailIndexes.removeAll()
+        inFlightAiPages.removeAll()
+        inFlightAiSignature = ""
+        needsAiResyncAfterInFlight = false
+
         self.sourcePath = sourcePath
         self.bookTitle = title
         self.jobId = jobId
@@ -240,10 +257,12 @@ public final class ReaderViewModel {
 
         if engines.isEmpty {
             await loadEngines()
+            guard sessionGeneration == sessionGen else { return }
         }
 
         do {
             let state = try await client.getReaderState(source: sourcePath, jobId: jobId)
+            guard sessionGeneration == sessionGen else { return }
             self.readerState = state
 
             if !hasExplicitViewPref && WebtoonDetect.shouldDefaultWebtoon(pageNames: state.pages.map(\.name)) {
@@ -264,7 +283,7 @@ public final class ReaderViewModel {
 
             if self.aiEnhanceOn {
                 Task { [weak self] in
-                    guard let self else { return }
+                    guard let self, self.sessionGeneration == sessionGen else { return }
                     try? await self.client.preheatReaderEngine(options: self.currentEnhanceOptions())
                 }
             }
@@ -278,11 +297,13 @@ public final class ReaderViewModel {
                     extra: 2
                 )
                 await ensurePagesLoaded(initialWindow)
+                guard sessionGeneration == sessionGen else { return }
                 if self.aiEnhanceOn {
                     scheduleAiSync()
                 }
             }
         } catch {
+            guard sessionGeneration == sessionGen else { return }
             self.errorMessage = error.localizedDescription
         }
     }
@@ -467,19 +488,24 @@ public final class ReaderViewModel {
     }
 
     public func closeReader() async {
+        sessionGeneration &+= 1
+        aiGeneration &+= 1
         preloadTask?.cancel()
         aiSyncTask?.cancel()
         touchTask?.cancel()
         thumbnailBatchTask?.cancel()
         thumbnailBatchTask = nil
         pendingThumbnailIndexes.removeAll()
+        let closingSource = sourcePath
+        let closingPage = UInt32(max(0, pageIndex))
+        let touchNeeded = shouldTouchLibrary && !closingSource.isEmpty
         if isEnhancing {
             try? await client.cancelReaderEnhance()
         }
         smartWindow.restoreIfNeeded(window: hostWindow)
         saveCurrentPref()
-        if shouldTouchLibrary && !sourcePath.isEmpty {
-            try? await client.touchLibrary(path: sourcePath, page: UInt32(max(0, pageIndex)))
+        if touchNeeded {
+            try? await client.touchLibrary(path: closingSource, page: closingPage)
         }
         originalFiles.removeAll()
         originalImages.removeAll()

@@ -44,6 +44,10 @@ public enum ShelfModel {
         return false
     }
 
+    public static func isEnhancedFallbackOnly(_ entry: LibraryEntry) -> Bool {
+        entry.missing && canOpen(entry)
+    }
+
     public static func continueVolume(volumes: [LibraryEntry]) -> LibraryEntry? {
         let present = volumes.filter(canOpen)
         if present.isEmpty { return volumes.first }
@@ -51,7 +55,7 @@ public enum ShelfModel {
     }
 
     public static func bookStatus(entry: LibraryEntry, page: UInt32) -> BookStatus {
-        if entry.missing { return .missing }
+        if !canOpen(entry) { return .missing }
         if isFinished(entry, page: page) { return .finished }
         if page > 0 { return .reading }
         return .unread
@@ -61,10 +65,11 @@ public enum ShelfModel {
         volumes: [LibraryEntry],
         progressOf: (LibraryEntry) -> UInt32
     ) -> BookStatus {
-        if volumes.isEmpty || volumes.allSatisfy(\.missing) {
+        let readable = volumes.filter(canOpen)
+        if readable.isEmpty {
             return .missing
         }
-        let live = volumes.filter { !$0.missing }.map { bookStatus(entry: $0, page: progressOf($0)) }
+        let live = readable.map { bookStatus(entry: $0, page: progressOf($0)) }
         if live.contains(.reading) { return .reading }
         if live.contains(.finished) && live.contains(.unread) { return .reading }
         if live.allSatisfy({ $0 == .finished }) { return .finished }

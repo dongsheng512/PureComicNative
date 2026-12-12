@@ -66,9 +66,11 @@ public struct LibraryShelfView: View {
         }
         .overlay {
             if let modal = vm.importModal {
-                ImportProgressModalView(state: modal) {
-                    vm.dismissImportModal()
-                }
+                ImportProgressModalView(
+                    state: modal,
+                    onDismiss: { vm.dismissImportModal() },
+                    onCancel: { vm.cancelBatchImport() }
+                )
                 .transition(.opacity)
             }
         }

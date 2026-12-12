@@ -87,6 +87,9 @@ public final class EnhanceViewModel {
     public var errorMessage: String?
 
     private var estimateTask: Task<Void, Never>?
+    private var sourceGeneration: UInt64 = 0
+    private var estimateGeneration: UInt64 = 0
+    private var previewGeneration: UInt64 = 0
 
     public init(client: DaemonClient) {
         self.client = client
@@ -222,39 +225,57 @@ public final class EnhanceViewModel {
     }
 
     public func prepareSource(_ path: String) async {
+        sourceGeneration &+= 1
+        estimateGeneration &+= 1
+        previewGeneration &+= 1
+        let gen = sourceGeneration
+        estimateTask?.cancel()
+
         sourcePath = path
         if outputDir.isEmpty {
             outputDir = URL(fileURLWithPath: path).deletingLastPathComponent().path
         }
         previewPageNumber = 1
+        validation = nil
+        resumeHint = nil
+        diskEstimate = nil
         previewResult = nil
         beforeImage = nil
         afterImage = nil
+        isPreviewing = false
         errorMessage = nil
 
         if engines.isEmpty {
             await loadInitialStudioData()
+            guard sourceGeneration == gen, sourcePath == path else { return }
         }
 
         do {
             async let valReq = client.validateSource(path: path)
             async let resReq = client.probeResume(path: path)
             let (val, hint) = try await (valReq, resReq)
+            guard sourceGeneration == gen, sourcePath == path else { return }
             validation = val
             resumeHint = hint
             await refreshEstimate()
         } catch {
+            guard sourceGeneration == gen, sourcePath == path else { return }
             errorMessage = error.localizedDescription
         }
     }
 
     public func refreshEstimate() async {
         guard !sourcePath.isEmpty else { return }
+        let src = sourcePath
+        let srcGen = sourceGeneration
+        estimateGeneration &+= 1
+        let estGen = estimateGeneration
+
         let profile = selectedProfile
         let effScale = profile.clampedScale(scale)
         do {
-            diskEstimate = try await client.estimateDiskUsage(
-                path: sourcePath,
+            let est = try await client.estimateDiskUsage(
+                path: src,
                 scale: effScale,
                 engine: profile.id,
                 imageFormat: imageFormat,
@@ -262,16 +283,26 @@ public final class EnhanceViewModel {
                 jpegQuality: jpegQuality,
                 outputMaxSide: outputMaxSide == 0 ? nil : outputMaxSide
             )
+            guard estimateGeneration == estGen, sourceGeneration == srcGen, sourcePath == src else { return }
+            diskEstimate = est
         } catch {
             // Keep prior estimate if transient error
         }
     }
 
     public func generatePreview() async {
-        guard !sourcePath.isEmpty, !isPreviewing else { return }
+        guard !sourcePath.isEmpty else { return }
+        let src = sourcePath
+        let srcGen = sourceGeneration
+        previewGeneration &+= 1
+        let prevGen = previewGeneration
         isPreviewing = true
         errorMessage = nil
-        defer { isPreviewing = false }
+        defer {
+            if previewGeneration == prevGen {
+                isPreviewing = false
+            }
+        }
 
         let profile = selectedProfile
         let pageIdx = UInt32(max(0, previewPageNumber - 1))
@@ -283,11 +314,13 @@ public final class EnhanceViewModel {
         )
 
         do {
-            let res = try await client.previewPage(source: sourcePath, pageIndex: pageIdx, options: opts)
+            let res = try await client.previewPage(source: src, pageIndex: pageIdx, options: opts)
+            guard previewGeneration == prevGen, sourceGeneration == srcGen, sourcePath == src else { return }
             previewResult = res
             beforeImage = EnhanceFormatters.decodeDataURLImage(res.beforeDataUrl)
             afterImage = EnhanceFormatters.decodeDataURLImage(res.afterDataUrl)
         } catch {
+            guard previewGeneration == prevGen, sourceGeneration == srcGen, sourcePath == src else { return }
             errorMessage = error.localizedDescription
         }
     }
@@ -406,6 +439,12 @@ public final class EnhanceViewModel {
             jobs[idx].etaSec = ev.etaSec
             jobs[idx].message = ev.message
             if ev.stage == "done" || ev.stage == "failed" || ev.stage == "cancelled" {
+                jobs[idx].state = switch ev.stage {
+                case "done": "completed"
+                case "failed": "failed"
+                default: "cancelled"
+                }
+                jobs[idx].etaSec = nil
                 if wasActive && ev.stage == "done" {
                     JobNotificationHelper.notifyCompletion(
                         title: "整本增强已完成",

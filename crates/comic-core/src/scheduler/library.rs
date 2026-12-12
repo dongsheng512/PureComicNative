@@ -5,14 +5,30 @@ use tracing::warn;
 
 impl Scheduler {
     pub fn list_library(&self) -> AppResult<crate::library::LibraryIndex> {
+        let (entries, cover_dir) = {
+            let lib = self
+                .library
+                .lock()
+                .map_err(|_| AppError::internal("书库锁失败"))?;
+            lib.snapshot_for_refresh()
+        };
+
+        let patches = crate::library::compute_library_refresh(
+            &entries,
+            &cover_dir,
+            &self.cfg.jobs_dir(),
+            &self.cfg,
+        );
+
         let mut lib = self
             .library
             .lock()
             .map_err(|_| AppError::internal("书库锁失败"))?;
-        if let Err(e) = lib.reconcile_jobs(&self.cfg.jobs_dir()) {
-            warn!(error = %e, "书库增强结果同步失败");
+        if !patches.is_empty() {
+            if let Err(e) = lib.apply_refresh_patches(patches) {
+                warn!(error = %e, "书库刷新状态落盘失败");
+            }
         }
-        lib.refresh_covers(&self.cfg);
         Ok(lib.list_index())
     }
 

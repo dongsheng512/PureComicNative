@@ -81,9 +81,9 @@ pub struct EnhanceOptionsDto {
 pub struct PreviewResult {
     pub page_index: u32,
     pub page_name: String,
-    /// data URL image/png
+    /// data URL image/jpeg
     pub before_data_url: String,
-    /// data URL image/png
+    /// data URL image/jpeg
     pub after_data_url: String,
     pub width_before: u32,
     pub height_before: u32,
@@ -126,21 +126,33 @@ pub(crate) fn options_from_dto(dto: Option<EnhanceOptionsDto>) -> AppResult<Enha
     Ok(o)
 }
 
-fn file_to_data_url_png(path: &Path) -> AppResult<(String, u32, u32)> {
+const PREVIEW_MAX_SIDE: u32 = 1600;
+const PREVIEW_JPEG_QUALITY: u8 = 90;
+
+fn file_to_data_url_preview(path: &Path) -> AppResult<(String, u32, u32)> {
     let img = crate::image_io::load_image(path)?;
-    let w = img.width();
-    let h = img.height();
+    let orig_w = img.width();
+    let orig_h = img.height();
+    let resized = if orig_w.max(orig_h) > PREVIEW_MAX_SIDE {
+        let scale = f64::from(PREVIEW_MAX_SIDE) / f64::from(orig_w.max(orig_h));
+        let nw = (f64::from(orig_w) * scale).round().max(1.0) as u32;
+        let nh = (f64::from(orig_h) * scale).round().max(1.0) as u32;
+        img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
+    } else {
+        img
+    };
+    let rgb = resized.to_rgb8();
     let mut buf = Vec::new();
     {
-        let mut cursor = std::io::Cursor::new(&mut buf);
-        img.write_to(&mut cursor, image::ImageFormat::Png)
-            .map_err(|e| {
-                AppError::new(crate::error::ErrorCode::DecodeFail, "预览编码失败")
-                    .with_detail(e.to_string())
-            })?;
+        let mut enc =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, PREVIEW_JPEG_QUALITY);
+        enc.encode_image(&rgb).map_err(|e| {
+            AppError::new(crate::error::ErrorCode::DecodeFail, "预览编码失败")
+                .with_detail(e.to_string())
+        })?;
     }
-    let url = format!("data:image/png;base64,{}", B64.encode(&buf));
-    Ok((url, w, h))
+    let url = format!("data:image/jpeg;base64,{}", B64.encode(&buf));
+    Ok((url, orig_w, orig_h))
 }
 
 /// Run one-page enhance preview under the global GPU lock.
@@ -181,8 +193,8 @@ pub async fn preview_page(
             CancellationToken::new(),
         )
         .await?;
-        let (before_data_url, width_before, height_before) = file_to_data_url_png(&before_png)?;
-        let (after_data_url, width_after, height_after) = file_to_data_url_png(&after_png)?;
+        let (before_data_url, width_before, height_before) = file_to_data_url_preview(&before_png)?;
+        let (after_data_url, width_after, height_after) = file_to_data_url_preview(&after_png)?;
         Ok(PreviewResult {
             page_index,
             page_name,
@@ -239,10 +251,26 @@ mod tests {
         )
         .await
         .unwrap();
-        assert!(res.before_data_url.starts_with("data:image/png;base64,"));
-        assert!(res.after_data_url.starts_with("data:image/png;base64,"));
+        assert!(res.before_data_url.starts_with("data:image/jpeg;base64,"));
+        assert!(res.after_data_url.starts_with("data:image/jpeg;base64,"));
         assert_eq!(res.width_before, 16);
         assert_eq!(res.width_after, 32);
         assert_eq!(res.height_after, 24);
+    }
+
+    #[test]
+    fn file_to_data_url_preview_downscales_large_images_while_preserving_original_dims() {
+        let tmp = tempfile::tempdir().unwrap();
+        let big = tmp.path().join("big.png");
+        let img: ImageBuffer<Rgb<u8>, Vec<u8>> =
+            ImageBuffer::from_pixel(2400, 1200, Rgb([12, 34, 56]));
+        image::DynamicImage::ImageRgb8(img).save(&big).unwrap();
+
+        let (url, w, h) = file_to_data_url_preview(&big).unwrap();
+        assert_eq!((w, h), (2400, 1200));
+        let b64 = url.strip_prefix("data:image/jpeg;base64,").unwrap();
+        let bytes = B64.decode(b64).unwrap();
+        let decoded = image::load_from_memory(&bytes).unwrap();
+        assert_eq!(decoded.width().max(decoded.height()), PREVIEW_MAX_SIDE);
     }
 }

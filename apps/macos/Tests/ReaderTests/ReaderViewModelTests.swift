@@ -13,9 +13,11 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
     var cancelCount = 0
     var unloadCount = 0
     var touchCalls: [(String, UInt32?)] = []
+    var delayBySourceNs: [String: UInt64] = [:]
 
-    init(pageCount: Int = 10) throws {
+    init(pageCount: Int = 10, delayBySourceNs: [String: UInt64] = [:]) throws {
         self.pageCount = pageCount
+        self.delayBySourceNs = delayBySourceNs
         self.tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("purecomic-reader-vm-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -90,10 +92,14 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
         preferOriginal: Bool
     ) async throws -> [ReaderPageFile] {
         prepareCalls.append(pageIndexes)
+        if let src = source, let delay = delayBySourceNs[src], delay > 0 {
+            try? await Task.sleep(nanoseconds: delay)
+        }
+        let prefix = source.map { URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent + "_" } ?? ""
         return pageIndexes.map { idx in
             ReaderPageFile(
                 index: idx,
-                name: String(format: "%03d.png", idx + 1),
+                name: String(format: "%@%03d.png", prefix, idx + 1),
                 kind: "original",
                 path: tempDir.appendingPathComponent(String(format: "orig_%04d.png", idx)).path
             )
@@ -234,5 +240,27 @@ struct ReaderViewModelTests {
             let ratio = (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
             #expect(ratio >= 7.0, "Low contrast (\(ratio)) for preset \(preset.rawValue)")
         }
+    }
+
+    @Test("Stale slow page load from previous book does not overwrite newly opened book")
+    @MainActor
+    func stalePageLoaderResponseDoesNotOverwriteNewBook() async throws {
+        let fake = try FakeReaderDaemon(
+            pageCount: 6,
+            delayBySourceNs: ["/bookA.cbz": 150_000_000]
+        )
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+
+        let slowOpen = Task {
+            await vm.open(entry: nil, sourcePath: "/bookA.cbz", title: "Book A", jobId: nil)
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        await vm.open(entry: nil, sourcePath: "/bookB.cbz", title: "Book B", jobId: nil)
+        await slowOpen.value
+        try await Task.sleep(for: .milliseconds(180))
+
+        #expect(vm.sourcePath == "/bookB.cbz")
+        #expect(vm.originalFiles[0]?.name.hasPrefix("bookB_") == true)
     }
 }

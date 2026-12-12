@@ -114,7 +114,12 @@ public final class LibraryViewModel {
     public var errorMessage: String?
     public var importModal: ImportModalState?
 
+    public var isImportingBatch: Bool {
+        importModal?.isInProgress == true
+    }
+
     private var importDismissTask: Task<Void, Never>?
+    private var importCancelled = false
 
     public init(client: DaemonClient) {
         self.client = client
@@ -294,9 +299,14 @@ public final class LibraryViewModel {
         await runBatchImport(paths: urls.map(\.path))
     }
 
+    public func cancelBatchImport() {
+        importCancelled = true
+    }
+
     private func runBatchImport(paths: [String]) async {
         guard !paths.isEmpty else { return }
         importDismissTask?.cancel()
+        importCancelled = false
         let modalId = UUID()
         let total = paths.count
         let firstName = URL(fileURLWithPath: paths[0]).lastPathComponent
@@ -316,6 +326,9 @@ public final class LibraryViewModel {
         var failures: [(String, String)] = []
 
         for (idx, path) in paths.enumerated() {
+            if importCancelled || Task.isCancelled {
+                break
+            }
             let name = URL(fileURLWithPath: path).lastPathComponent
             importModal = ImportModalState(
                 id: modalId,
@@ -341,6 +354,19 @@ public final class LibraryViewModel {
         }
 
         await loadLibrary()
+
+        if importCancelled {
+            importModal = ImportModalState(
+                id: modalId,
+                phase: .warning,
+                title: "已取消导入",
+                subtitle: "已导入 \(importedEntries.count) / \(total) 本",
+                detail: failures.isEmpty ? "剩余项目已停止导入" : "失败 \(failures.count) 个",
+                completed: importedEntries.count + failures.count,
+                total: total
+            )
+            return
+        }
 
         if total == 1 {
             if let entry = importedEntries.first {
@@ -432,7 +458,7 @@ public final class LibraryViewModel {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.message = "添加书库监控目录"
+        panel.message = "添加书库扫描目录"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         let path = url.path
         if !watchFolders.contains(path) {
@@ -462,7 +488,7 @@ public final class LibraryViewModel {
         if !newPaths.isEmpty {
             do {
                 let res = try await client.importLibraryPaths(newPaths)
-                bannerMessage = "监控目录同步：\(res.message)"
+                bannerMessage = "扫描目录同步：\(res.message)"
                 await loadLibrary()
             } catch {
                 errorMessage = error.localizedDescription

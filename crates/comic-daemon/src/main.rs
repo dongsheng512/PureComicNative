@@ -125,7 +125,7 @@ async fn main() {
     scheduler.spawn_cache_maintenance();
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
-    tokio::spawn(async move {
+    let writer_handle = tokio::spawn(async move {
         let mut stdout = tokio::io::stdout();
         while let Some(line) = rx.recv().await {
             if stdout.write_all(line.as_bytes()).await.is_err() {
@@ -171,8 +171,24 @@ async fn main() {
 
     let stdin = tokio::io::stdin();
     let mut lines = BufReader::new(stdin).lines();
+
+    #[cfg(unix)]
+    let mut sigterm = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        .expect("install SIGTERM handler");
+
     loop {
-        match lines.next_line().await {
+        #[cfg(unix)]
+        let next_line = tokio::select! {
+            res = lines.next_line() => res,
+            _ = sigterm.recv() => {
+                tracing::info!("received SIGTERM, shutting down gracefully");
+                break;
+            }
+        };
+        #[cfg(not(unix))]
+        let next_line = lines.next_line().await;
+
+        match next_line {
             Ok(Some(line)) => {
                 let trimmed = line.trim();
                 if trimmed.is_empty() {
@@ -207,13 +223,18 @@ async fn main() {
                 }
             }
             Ok(None) => {
-                tracing::info!("stdin closed (EOF), exiting cleanly");
-                std::process::exit(0);
+                tracing::info!("stdin closed (EOF), draining scheduler before exit");
+                break;
             }
             Err(e) => {
-                tracing::warn!("stdin read error ({e}), exiting cleanly");
-                std::process::exit(0);
+                tracing::warn!("stdin read error ({e}), draining scheduler before exit");
+                break;
             }
         }
     }
+
+    scheduler.shutdown(std::time::Duration::from_secs(5)).await;
+    scheduler.clear_progress_callback().await;
+    drop(tx);
+    let _ = tokio::time::timeout(std::time::Duration::from_millis(500), writer_handle).await;
 }

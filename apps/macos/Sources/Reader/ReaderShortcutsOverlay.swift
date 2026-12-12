@@ -3,35 +3,42 @@ import DesignSystem
 import SwiftUI
 
 extension ReaderRootView {
+    private func runBareShortcut(_ action: () -> Void) {
+        guard !isEditingPage, !ReaderKeyboardGuard.isTextInputActive() else { return }
+        action()
+    }
+
     var keyboardShortcutsLayer: some View {
         Group {
-            Button("") { vm.stepVisual(left: true) }
+            Button("") { runBareShortcut { vm.stepVisual(left: true) } }
                 .keyboardShortcut(.leftArrow, modifiers: [])
-            Button("") { vm.stepVisual(left: false) }
+            Button("") { runBareShortcut { vm.stepVisual(left: false) } }
                 .keyboardShortcut(.rightArrow, modifiers: [])
-            Button("") { vm.step(1) }
+            Button("") { runBareShortcut { vm.step(1) } }
                 .keyboardShortcut(.space, modifiers: [])
-            Button("") { vm.step(-1) }
+            Button("") { runBareShortcut { vm.step(-1) } }
                 .keyboardShortcut(.space, modifiers: .shift)
-            Button("") { vm.step(-1) }
+            Button("") { runBareShortcut { vm.step(-1) } }
                 .keyboardShortcut(.delete, modifiers: [])
-            Button("") { vm.goToPage(0) }
+            Button("") { runBareShortcut { vm.goToPage(0) } }
                 .keyboardShortcut(.home, modifiers: [])
-            Button("") { vm.goToPage(max(0, vm.totalPages - 1)) }
+            Button("") { runBareShortcut { vm.goToPage(max(0, vm.totalPages - 1)) } }
                 .keyboardShortcut(.end, modifiers: [])
-            Button("") { vm.setReadingMode(.single) }
+            Button("") { runBareShortcut { vm.setReadingMode(.single) } }
                 .keyboardShortcut("1", modifiers: [])
-            Button("") { vm.setReadingMode(.double) }
+            Button("") { runBareShortcut { vm.setReadingMode(.double) } }
                 .keyboardShortcut("2", modifiers: [])
-            Button("") { vm.setReadingMode(.webtoon) }
+            Button("") { runBareShortcut { vm.setReadingMode(.webtoon) } }
                 .keyboardShortcut("3", modifiers: [])
-            Button("") { vm.setDirection(vm.direction == .ltr ? .rtl : .ltr) }
+            Button("") { runBareShortcut { vm.setDirection(vm.direction == .ltr ? .rtl : .ltr) } }
                 .keyboardShortcut("r", modifiers: [])
-            Button("") { NSApp.keyWindow?.toggleFullScreen(nil) }
+            Button("") { runBareShortcut { NSApp.keyWindow?.toggleFullScreen(nil) } }
                 .keyboardShortcut("f", modifiers: [])
             Button("") {
-                withAnimation(.easeInOut(duration: 0.2)) {
-                    vm.toggleChrome()
+                runBareShortcut {
+                    withAnimation(.easeInOut(duration: 0.2)) {
+                        vm.toggleChrome()
+                    }
                 }
             }
             .keyboardShortcut("h", modifiers: [])
@@ -40,26 +47,30 @@ extension ReaderRootView {
             }
             .keyboardShortcut("a", modifiers: [.command, .shift])
             Button("") {
-                withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
-                    showThumbnails.toggle()
+                runBareShortcut {
+                    withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
+                        showThumbnails.toggle()
+                    }
                 }
             }
             .keyboardShortcut("g", modifiers: [])
             Button("") {
-                withAnimation(.easeOut(duration: 0.16)) {
-                    showShortcutsSheet.toggle()
+                runBareShortcut {
+                    withAnimation(.easeOut(duration: 0.16)) {
+                        showShortcutsSheet.toggle()
+                    }
                 }
             }
             .keyboardShortcut("?", modifiers: [])
-            Button("") { vm.resetZoom() }
+            Button("") { runBareShortcut { vm.resetZoom() } }
                 .keyboardShortcut("0", modifiers: [])
             Button("") { vm.resetZoom() }
                 .keyboardShortcut("0", modifiers: .command)
-            Button("") { vm.setZoom(vm.zoomScale + 0.25) }
+            Button("") { runBareShortcut { vm.setZoom(vm.zoomScale + 0.25) } }
                 .keyboardShortcut("=", modifiers: [])
             Button("") { vm.setZoom(vm.zoomScale + 0.25) }
                 .keyboardShortcut("=", modifiers: .command)
-            Button("") { vm.setZoom(vm.zoomScale - 0.25) }
+            Button("") { runBareShortcut { vm.setZoom(vm.zoomScale - 0.25) } }
                 .keyboardShortcut("-", modifiers: [])
             Button("") { vm.setZoom(vm.zoomScale - 0.25) }
                 .keyboardShortcut("-", modifiers: .command)

@@ -156,13 +156,33 @@ public final class AppCoordinator {
         daemonPid = nil
     }
 
-    public func shutdown() async {
+    public var activeWholeBookJobCount: Int {
+        enhanceVM.activeJobCount
+    }
+
+    public var isReaderEnhancing: Bool {
+        readerVM.isEnhancing
+    }
+
+    public var isLibraryImporting: Bool {
+        libraryVM.isImportingBatch
+    }
+
+    public var hasActiveBackgroundWork: Bool {
+        AppTerminationPolicy.hasActiveBackgroundWork(
+            wholeBookJobs: activeWholeBookJobCount,
+            readerEnhancing: isReaderEnhancing,
+            libraryImporting: isLibraryImporting
+        )
+    }
+
+    public func shutdown(graceTimeout: TimeInterval = 0.35) async {
         prepareForTermination()
-        await client.stop()
+        await client.stop(graceTimeout: graceTimeout)
     }
 
     private var hasActiveEnhanceJobs: Bool {
-        enhanceVM.activeJobCount > 0 || readerVM.isEnhancing
+        activeWholeBookJobCount > 0 || readerVM.isEnhancing
     }
 
     private func scheduleDaemonRecycleCheck(delaySeconds: UInt64) {

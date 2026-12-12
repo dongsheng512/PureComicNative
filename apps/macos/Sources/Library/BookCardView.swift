@@ -104,12 +104,19 @@ struct BookCardView: View {
                 // Top-right badge / hover menu
                 VStack {
                     HStack {
-                        if entry.missing {
+                        if !ShelfModel.canOpen(entry) {
                             Text("缺失")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 2)
                                 .background(.red.opacity(0.9), in: Capsule())
+                                .foregroundStyle(.white)
+                        } else if ShelfModel.isEnhancedFallbackOnly(entry) {
+                            Text("仅增强版")
+                                .font(.caption2.weight(.semibold))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 2)
+                                .background(.blue.opacity(0.9), in: Capsule())
                                 .foregroundStyle(.white)
                         } else if entry.pageCount == 0 {
                             Text("已损坏")
@@ -118,7 +125,7 @@ struct BookCardView: View {
                                 .padding(.vertical, 2)
                                 .background(.orange.opacity(0.92), in: Capsule())
                                 .foregroundStyle(.white)
-                        } else if entry.enhanceState == "done" {
+                        } else if entry.enhanceState == "done" || entry.enhanceState == "completed" {
                             Text("已增强")
                                 .font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 6)
@@ -166,7 +173,7 @@ struct BookCardView: View {
                         }
                     }
                     Spacer()
-                    if !isSelectionMode && !entry.missing && entry.pageCount > 0 {
+                    if !isSelectionMode && ShelfModel.canOpen(entry) && entry.pageCount > 0 {
                         HStack {
                             Spacer()
                             Button(action: onOpen) {

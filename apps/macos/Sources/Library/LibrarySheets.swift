@@ -109,7 +109,7 @@ struct WatchFoldersSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("监控目录")
+                Text("扫描目录")
                     .font(.headline)
                 Spacer()
                 Button("添加目录...") {
@@ -126,7 +126,7 @@ struct WatchFoldersSheet: View {
 
             if vm.watchFolders.isEmpty {
                 ContentUnavailableView(
-                    "暂无监控目录",
+                    "暂无扫描目录",
                     systemImage: "folder.badge.gearshape",
                     description: Text("添加目录后，启动或刷新书库时会自动发现并导入新漫画")
                 )

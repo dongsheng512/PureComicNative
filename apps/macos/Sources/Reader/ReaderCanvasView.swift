@@ -2,6 +2,17 @@ import AppKit
 import QuartzCore
 import SwiftUI
 
+@MainActor
+public enum ReaderKeyboardGuard {
+    public static func isTextInputResponder(_ responder: NSResponder?) -> Bool {
+        responder is NSTextView || responder is NSTextField || responder is NSText
+    }
+
+    public static func isTextInputActive(in window: NSWindow? = NSApp.keyWindow) -> Bool {
+        isTextInputResponder(window?.firstResponder)
+    }
+}
+
 public enum ReaderCanvasMath {
     public static func targetDecodeMaxPixel(
         viewportMaxPixel: CGFloat,
@@ -140,8 +151,7 @@ public final class ReaderCanvasNSView: NSView {
         didSet {
             if zoomScale <= 1.01 {
                 panOffset = .zero
-            } else {
-                panOffset = clampedPan(panOffset)
+                pendingZoomAnchor = nil
             }
         }
     }
@@ -155,11 +165,19 @@ public final class ReaderCanvasNSView: NSView {
 
     private var swipeState = TrackpadSwipeState()
     private var panOffset: CGPoint = .zero
+    private var pendingZoomAnchor: (point: CGPoint, targetZoom: CGFloat)?
     private var isDraggingPan = false
     private var lastReportedMaxPx: CGFloat = 0
     private var lastBaseSpreadSize: CGSize = .zero
     private var lastDrawnSpreadSize: CGSize = .zero
     nonisolated(unsafe) private var keyMonitor: Any?
+
+    internal var currentPanOffsetForTesting: CGPoint { panOffset }
+
+    internal func applyDoubleClickZoomAnchor(point: CGPoint, targetZoom: CGFloat) {
+        pendingZoomAnchor = (point: point, targetZoom: targetZoom)
+        onZoomChange?(targetZoom)
+    }
 
     private let shadowLayer = CALayer()
     private let spreadClipLayer = CALayer()
@@ -257,7 +275,9 @@ public final class ReaderCanvasNSView: NSView {
             let isDown = event.type == .keyDown
             let isRepeat = event.isARepeat
             let handled = MainActor.assumeIsolated {
-                guard let self, self.window?.isKeyWindow == true else { return false }
+                guard let self,
+                      self.window?.isKeyWindow == true,
+                      !ReaderKeyboardGuard.isTextInputActive(in: self.window) else { return false }
                 if isDown {
                     if !isRepeat {
                         self.onCompareOriginalChange?(true)
@@ -361,7 +381,19 @@ public final class ReaderCanvasNSView: NSView {
         let drawnH = refH * fitScale
         lastDrawnSpreadSize = CGSize(width: drawnTotalW, height: drawnH)
 
-        let effectivePan = (zoomScale > 1.01) ? clampedPan(panOffset) : .zero
+        if let anchor = pendingZoomAnchor {
+            pendingZoomAnchor = nil
+            if zoomScale > 1.01 && abs(zoomScale - anchor.targetZoom) < 0.05 {
+                panOffset = ReaderCanvasMath.doubleClickZoomPan(
+                    clickPoint: anchor.point,
+                    viewportSize: bounds.size,
+                    baseContentSize: lastBaseSpreadSize,
+                    targetZoom: zoomScale
+                )
+            }
+        }
+        panOffset = (zoomScale > 1.01) ? clampedPan(panOffset) : .zero
+        let effectivePan = panOffset
         let rawSpreadRect = NSRect(
             x: (bounds.width - drawnTotalW) / 2 + effectivePan.x,
             y: (bounds.height - drawnH) / 2 + effectivePan.y,
@@ -520,21 +552,13 @@ public final class ReaderCanvasNSView: NSView {
         }
         if event.clickCount == 2 {
             if zoomScale > 1.05 {
+                pendingZoomAnchor = nil
                 panOffset = .zero
                 onZoomChange?(1.0)
             } else {
                 let targetZoom: CGFloat = 1.8
                 let pt = convert(event.locationInWindow, from: nil)
-                let baseSize = (lastBaseSpreadSize.width > 0 && lastBaseSpreadSize.height > 0)
-                    ? lastBaseSpreadSize
-                    : bounds.size
-                panOffset = ReaderCanvasMath.doubleClickZoomPan(
-                    clickPoint: pt,
-                    viewportSize: bounds.size,
-                    baseContentSize: baseSize,
-                    targetZoom: targetZoom
-                )
-                onZoomChange?(targetZoom)
+                applyDoubleClickZoomAnchor(point: pt, targetZoom: targetZoom)
             }
             return
         }
