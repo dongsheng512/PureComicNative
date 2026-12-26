@@ -8,7 +8,9 @@ use image::{DynamicImage, ImageDecoder, RgbImage};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
+use tokio::sync::{OwnedRwLockReadGuard, RwLock};
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
@@ -25,16 +27,53 @@ pub(crate) fn reclaim_memory() {
 }
 
 static IDLE_UNLOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
+static COREML_ACTIVITY_LOCK: LazyLock<Arc<RwLock<()>>> =
+    LazyLock::new(|| Arc::new(RwLock::new(())));
 const IDLE_UNLOAD_DELAY: Duration = Duration::from_secs(30);
 
+pub(crate) fn bump_idle_unload_epoch() -> u64 {
+    IDLE_UNLOAD_EPOCH.fetch_add(1, Ordering::AcqRel) + 1
+}
+
+pub(crate) async fn acquire_activity_guard() -> OwnedRwLockReadGuard<()> {
+    COREML_ACTIVITY_LOCK.clone().read_owned().await
+}
+
+async fn try_idle_unload_with(
+    epoch: &AtomicU64,
+    lock: &Arc<RwLock<()>>,
+    token: u64,
+    unload: impl FnOnce() + Send + 'static,
+) -> bool {
+    if epoch.load(Ordering::Acquire) != token {
+        return false;
+    }
+    let Ok(unload_guard) = lock.clone().try_write_owned() else {
+        return false;
+    };
+    if epoch.load(Ordering::Acquire) != token {
+        return false;
+    }
+    tokio::task::spawn_blocking(move || {
+        let _hold = unload_guard;
+        unload();
+    })
+    .await
+    .is_ok()
+}
+
 fn schedule_idle_unload() {
-    let token = IDLE_UNLOAD_EPOCH.fetch_add(1, Ordering::AcqRel) + 1;
+    let token = bump_idle_unload_epoch();
     if let Ok(handle) = tokio::runtime::Handle::try_current() {
         handle.spawn(async move {
             tokio::time::sleep(IDLE_UNLOAD_DELAY).await;
-            if IDLE_UNLOAD_EPOCH.load(Ordering::Acquire) == token {
-                let _ = tokio::task::spawn_blocking(crate::unload_all_coreml_models).await;
-            }
+            let _ = try_idle_unload_with(
+                &IDLE_UNLOAD_EPOCH,
+                &COREML_ACTIVITY_LOCK,
+                token,
+                crate::unload_all_coreml_models,
+            )
+            .await;
         });
     }
 }
@@ -119,6 +158,7 @@ pub(crate) fn write_output(
     quality: u8,
     max_side: u32,
     fast_cache: bool,
+    force_gray: Option<bool>,
 ) -> Result<(), EngineError> {
     if let Some(parent) = output.parent() {
         std::fs::create_dir_all(parent).map_err(|e| EngineError::Io(e.to_string()))?;
@@ -129,9 +169,9 @@ pub(crate) fn write_output(
             .save_with_format(output, image::ImageFormat::Png)
             .map_err(|e| EngineError::Image(e.to_string()))?;
     } else if fast_cache {
-        crate::jpeg_encode::write_fast_cache_jpeg(output, &fitted, quality)?;
+        crate::jpeg_encode::write_fast_cache_jpeg_with_gray(output, &fitted, quality, force_gray)?;
     } else {
-        crate::jpeg_encode::write_comic_jpeg(output, &fitted, quality)?;
+        crate::jpeg_encode::write_comic_jpeg_with_gray(output, &fitted, quality, force_gray)?;
     }
     Ok(())
 }
@@ -160,7 +200,15 @@ where
         crate::jpeg_encode::desaturate_rgb_inplace(cropped.as_mut());
     }
     let (w, h) = cropped.dimensions();
-    write_output(&cropped, output, png, quality, max_side, fast_cache)?;
+    write_output(
+        &cropped,
+        output,
+        png,
+        quality,
+        max_side,
+        fast_cache,
+        Some(src_gray),
+    )?;
     reclaim_memory();
     info!(
         w,
@@ -267,11 +315,18 @@ where
             "Core ML 推理此前超时未返回，引擎可能卡死；请重启应用后再试".into(),
         ));
     }
-    IDLE_UNLOAD_EPOCH.fetch_add(1, Ordering::AcqRel);
-    let mut guard = Some(tokio::select! {
-        g = batch_lock.lock() => g,
+    bump_idle_unload_epoch();
+    let activity = tokio::select! {
+        g = acquire_activity_guard() => g,
         _ = cancel.cancelled() => return Err(EngineError::Cancelled),
-    });
+    };
+    let mut guard = Some((
+        tokio::select! {
+            g = batch_lock.lock() => g,
+            _ = cancel.cancelled() => return Err(EngineError::Cancelled),
+        },
+        activity,
+    ));
     let (noise, png, quality, max_side, effective_input_cap, fast_cache) = match &req {
         EnhanceBatchRequest::SingleFile { params, .. }
         | EnhanceBatchRequest::Directory { params, .. } => (
@@ -484,7 +539,15 @@ where
                     if src_gray {
                         crate::jpeg_encode::desaturate_rgb_inplace(img.as_mut());
                     }
-                    write_output(&img, &dest, png, quality, max_side, fast_cache)
+                    write_output(
+                        &img,
+                        &dest,
+                        png,
+                        quality,
+                        max_side,
+                        fast_cache,
+                        Some(src_gray),
+                    )
                 }));
             }
             drain_encodes(
@@ -510,5 +573,54 @@ where
                 message: Some(label.into()),
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn idle_unload_skips_when_epoch_changed() {
+        let epoch = AtomicU64::new(1);
+        let lock = Arc::new(RwLock::new(()));
+        let called = Arc::new(AtomicBool::new(false));
+        let c2 = called.clone();
+        epoch.fetch_add(1, Ordering::AcqRel);
+        let ran = try_idle_unload_with(&epoch, &lock, 1, move || {
+            c2.store(true, Ordering::Release);
+        })
+        .await;
+        assert!(!ran);
+        assert!(!called.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn idle_unload_skips_when_activity_guard_held() {
+        let epoch = AtomicU64::new(7);
+        let lock = Arc::new(RwLock::new(()));
+        let _active = lock.clone().read_owned().await;
+        let called = Arc::new(AtomicBool::new(false));
+        let c2 = called.clone();
+        let ran = try_idle_unload_with(&epoch, &lock, 7, move || {
+            c2.store(true, Ordering::Release);
+        })
+        .await;
+        assert!(!ran);
+        assert!(!called.load(Ordering::Acquire));
+    }
+
+    #[tokio::test]
+    async fn idle_unload_runs_when_idle_and_epoch_matches() {
+        let epoch = AtomicU64::new(42);
+        let lock = Arc::new(RwLock::new(()));
+        let called = Arc::new(AtomicBool::new(false));
+        let c2 = called.clone();
+        let ran = try_idle_unload_with(&epoch, &lock, 42, move || {
+            c2.store(true, Ordering::Release);
+        })
+        .await;
+        assert!(ran);
+        assert!(called.load(Ordering::Acquire));
     }
 }

@@ -15,12 +15,13 @@ mod waifu2x_coreml;
 
 pub use animevideo_coreml::AnimeVideoCoreMlEngine;
 pub use hub::{EngineHub, EngineInfo};
-pub use jpeg_encode::{encode_comic_jpeg, fit_long_side};
+pub use jpeg_encode::{encode_comic_jpeg, encode_comic_jpeg_with_gray, fit_long_side};
 pub use mock::MockEngine;
 pub use resize::{resize_dynamic_lanczos3, resize_rgb_lanczos3};
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
+    fn comic_w2x_coreml_unload();
     fn comic_cugan_coreml_unload();
     fn comic_esrgan_coreml_unload();
     fn comic_animevideo_coreml_unload();
@@ -30,6 +31,7 @@ unsafe extern "C" {
 pub fn unload_all_coreml_models() {
     #[cfg(target_os = "macos")]
     unsafe {
+        comic_w2x_coreml_unload();
         comic_cugan_coreml_unload();
         comic_esrgan_coreml_unload();
         comic_animevideo_coreml_unload();
@@ -40,6 +42,9 @@ pub fn unload_all_coreml_models() {
 pub(crate) fn unload_other_coreml_models(keep: EngineKind) {
     #[cfg(target_os = "macos")]
     unsafe {
+        if keep != EngineKind::Waifu2xCoreMl {
+            comic_w2x_coreml_unload();
+        }
         if keep != EngineKind::RealCuganCoreMl {
             comic_cugan_coreml_unload();
         }
@@ -371,11 +376,13 @@ pub(crate) async fn preheat_coreml(
     if poisoned.load(Ordering::Relaxed) {
         return Ok(());
     }
+    crate::coreml_runner::bump_idle_unload_epoch();
+    let activity = crate::coreml_runner::acquire_activity_guard().await;
     let Ok(guard) = batch.try_lock() else {
         return Ok(());
     };
     let mut loader = tokio::task::spawn_blocking(move || {
-        let _hold = guard;
+        let _hold = (guard, activity);
         load()
     });
     match tokio::time::timeout(timeout, &mut loader).await {

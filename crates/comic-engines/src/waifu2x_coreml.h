@@ -8,6 +8,9 @@ extern "C" {
 /** Load or replace the cached Core ML model. 0 = ok. */
 int comic_w2x_coreml_load(const char *model_path);
 
+/** Release the cached Core ML model and scratch buffers. */
+void comic_w2x_coreml_unload(void);
+
 /**
  * Enhance one RGB8 image (packed, no padding) 2×.
  * Writes packed RGB8 into out_rgb (capacity out_cap bytes).

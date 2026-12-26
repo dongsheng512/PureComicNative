@@ -26,17 +26,40 @@ pub fn encode_comic_jpeg(
     height: u32,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
-    encode_jpeg_inner(rgb, width, height, quality, true)
+    encode_comic_jpeg_with_gray(rgb, width, height, quality, None)
+}
+
+/// Encode RGB8 into a comic JPEG, optionally reusing a precomputed grayscale decision.
+pub fn encode_comic_jpeg_with_gray(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    force_gray: Option<bool>,
+) -> Result<Vec<u8>, String> {
+    encode_jpeg_inner(rgb, width, height, quality, true, force_gray)
 }
 
 /// Fast single-pass baseline JPEG encoding for temporary reader cache files.
+#[cfg_attr(not(test), allow(dead_code))]
 pub fn encode_fast_cache_jpeg(
     rgb: &[u8],
     width: u32,
     height: u32,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
-    encode_jpeg_inner(rgb, width, height, quality, false)
+    encode_fast_cache_jpeg_with_gray(rgb, width, height, quality, None)
+}
+
+/// Fast single-pass baseline JPEG encoding, optionally reusing a precomputed grayscale decision.
+pub fn encode_fast_cache_jpeg_with_gray(
+    rgb: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+    force_gray: Option<bool>,
+) -> Result<Vec<u8>, String> {
+    encode_jpeg_inner(rgb, width, height, quality, false, force_gray)
 }
 
 fn encode_jpeg_inner(
@@ -45,6 +68,7 @@ fn encode_jpeg_inner(
     height: u32,
     quality: u8,
     progressive_opt: bool,
+    force_gray: Option<bool>,
 ) -> Result<Vec<u8>, String> {
     let quality = quality.clamp(1, 100);
     let width_u = u16::try_from(width).map_err(|_| format!("JPEG 宽度超过 65535 ({width})"))?;
@@ -76,7 +100,8 @@ fn encode_jpeg_inner(
         encoder.set_optimized_huffman_tables(false);
     }
 
-    if is_gray_rgb(rgb, width, height) {
+    let is_gray = force_gray.unwrap_or_else(|| is_gray_rgb(rgb, width, height));
+    if is_gray {
         let luma = rec601_luma(rgb);
         encoder
             .encode(&luma, width_u, height_u, ColorType::Luma)
@@ -105,28 +130,60 @@ pub fn fit_long_side(image: &RgbImage, max_side: u32) -> Cow<'_, RgbImage> {
     Cow::Owned(crate::resize::resize_rgb_lanczos3(image, nw, nh))
 }
 
+#[allow(dead_code)]
 pub fn write_comic_jpeg(path: &Path, image: &RgbImage, quality: u8) -> Result<(), EngineError> {
+    write_comic_jpeg_with_gray(path, image, quality, None)
+}
+
+pub fn write_comic_jpeg_with_gray(
+    path: &Path,
+    image: &RgbImage,
+    quality: u8,
+    force_gray: Option<bool>,
+) -> Result<(), EngineError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| EngineError::Io(e.to_string()))?;
     }
-    let bytes = encode_comic_jpeg(image.as_raw(), image.width(), image.height(), quality)
-        .map_err(EngineError::Image)?;
+    let bytes = encode_comic_jpeg_with_gray(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        quality,
+        force_gray,
+    )
+    .map_err(EngineError::Image)?;
     let mut file = std::fs::File::create(path).map_err(|e| EngineError::Io(e.to_string()))?;
     file.write_all(&bytes)
         .map_err(|e| EngineError::Io(e.to_string()))?;
     Ok(())
 }
 
+#[allow(dead_code)]
 pub fn write_fast_cache_jpeg(
     path: &Path,
     image: &RgbImage,
     quality: u8,
 ) -> Result<(), EngineError> {
+    write_fast_cache_jpeg_with_gray(path, image, quality, None)
+}
+
+pub fn write_fast_cache_jpeg_with_gray(
+    path: &Path,
+    image: &RgbImage,
+    quality: u8,
+    force_gray: Option<bool>,
+) -> Result<(), EngineError> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|e| EngineError::Io(e.to_string()))?;
     }
-    let bytes = encode_fast_cache_jpeg(image.as_raw(), image.width(), image.height(), quality)
-        .map_err(EngineError::Image)?;
+    let bytes = encode_fast_cache_jpeg_with_gray(
+        image.as_raw(),
+        image.width(),
+        image.height(),
+        quality,
+        force_gray,
+    )
+    .map_err(EngineError::Image)?;
     let mut file = std::fs::File::create(path).map_err(|e| EngineError::Io(e.to_string()))?;
     file.write_all(&bytes)
         .map_err(|e| EngineError::Io(e.to_string()))?;
@@ -520,5 +577,23 @@ mod tests {
         let color = encode_fast_cache_jpeg(&solid(32, 24, [210, 40, 60]), 32, 24, 90).unwrap();
         let d_color = image::load_from_memory(&color).unwrap();
         assert_eq!((d_color.width(), d_color.height()), (32, 24));
+    }
+
+    #[test]
+    fn force_gray_overrides_detection() {
+        // Color pixels forced to luma emit 1 component.
+        let color_as_gray =
+            encode_comic_jpeg_with_gray(&solid(32, 24, [220, 30, 40]), 32, 24, 92, Some(true))
+                .unwrap();
+        assert_eq!(jpeg_frame(&color_as_gray).unwrap().sampling, vec![(1, 1)]);
+
+        // Gray pixels forced to color emit 3 components (4:2:0).
+        let gray_as_color =
+            encode_comic_jpeg_with_gray(&solid(32, 24, [40, 40, 40]), 32, 24, 92, Some(false))
+                .unwrap();
+        assert_eq!(
+            jpeg_frame(&gray_as_color).unwrap().sampling,
+            vec![(2, 2), (1, 1), (1, 1)]
+        );
     }
 }

@@ -111,6 +111,8 @@ impl EngineHub {
             EngineKind::Waifu2xCoreMl
         } else if self.realesrgan_coreml.is_some() {
             EngineKind::RealEsrganCoreMl
+        } else if self.animevideo_coreml.is_some() {
+            EngineKind::AnimeVideoCoreMl
         } else {
             EngineKind::RealCuganCoreMl
         }
@@ -294,5 +296,45 @@ impl EngineHub {
             || self.realcugan_coreml.is_some()
             || self.animevideo_coreml.is_some()
             || self.realcugan.is_some()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn empty_hub() -> EngineHub {
+        EngineHub {
+            mock: Arc::new(MockEngine::default()),
+            waifu2x: None,
+            waifu2x_coreml: None,
+            realesrgan_coreml: None,
+            realcugan_coreml: None,
+            animevideo_coreml: None,
+            realcugan: None,
+            allow_mock: false,
+        }
+    }
+
+    #[test]
+    fn default_kind_falls_back_to_animevideo_coreml() {
+        let mut hub = empty_hub();
+        hub.animevideo_coreml = Some(Arc::new(AnimeVideoCoreMlEngine::new(PathBuf::from(
+            "/nonexistent/animevideo.mlpackage",
+        ))));
+        assert_eq!(hub.default_kind(), EngineKind::AnimeVideoCoreMl);
+    }
+
+    #[test]
+    fn default_kind_preserves_priority_order() {
+        let mut hub = empty_hub();
+        hub.animevideo_coreml = Some(Arc::new(AnimeVideoCoreMlEngine::new(PathBuf::from("a"))));
+        hub.realesrgan_coreml = Some(Arc::new(RealEsrganCoreMlEngine::new(PathBuf::from("b"))));
+        assert_eq!(hub.default_kind(), EngineKind::RealEsrganCoreMl);
+        hub.waifu2x_coreml = Some(Arc::new(Waifu2xCoreMlEngine::new(PathBuf::from("c"))));
+        assert_eq!(hub.default_kind(), EngineKind::Waifu2xCoreMl);
+        hub.realcugan_coreml = Some(Arc::new(RealCuganCoreMlEngine::new(PathBuf::from("d"))));
+        assert_eq!(hub.default_kind(), EngineKind::RealCuganCoreMl);
     }
 }

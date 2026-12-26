@@ -1,5 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreML/CoreML.h>
+#import <Accelerate/Accelerate.h>
 #include <Availability.h>
 #include "waifu2x_coreml.h"
 #include "coreml_cache.h"
@@ -156,7 +157,7 @@ int comic_w2x_coreml_load(const char *model_path) {
             }
         }
 #endif
-        g_model = [MLModel modelWithContentsOfURL:compiled configuration:cfg error:&err];
+        g_model = comic_coreml_load_model(compiled, cfg, &err);
         if (g_model) {
             g_loaded_path = [path copy];
             g_in0 = nil;
@@ -168,6 +169,21 @@ int comic_w2x_coreml_load(const char *model_path) {
         [g_lock unlock];
         return g_model ? 0 : -3;
     }
+}
+
+void comic_w2x_coreml_unload(void) {
+    comic_w2x_ensure_lock();
+    [g_lock lock];
+    @autoreleasepool {
+        g_model = nil;
+        g_loaded_path = nil;
+        g_in0 = nil;
+        g_in1 = nil;
+        g_feat0 = nil;
+        g_feat1 = nil;
+    }
+    [g_lock unlock];
+    comic_coreml_reclaim_memory();
 }
 
 static int comic_w2x_cancelled(const int *flag) {
@@ -342,6 +358,44 @@ static int comic_w2x_copy_conv7(MLMultiArray *res, float *dst) {
     if (res.dataType == MLMultiArrayDataTypeFloat32) {
         memcpy(dst, res.dataPointer, (size_t)expect * sizeof(float));
         return 0;
+    }
+    if (res.dataType == MLMultiArrayDataTypeFloat16) {
+        const NSInteger nd = res.shape.count;
+        NSInteger sc = 0;
+        NSInteger sh = 0;
+        NSInteger sw = 0;
+        if (nd >= 4) {
+            sc = res.strides[1].integerValue;
+            sh = res.strides[2].integerValue;
+            sw = res.strides[3].integerValue;
+        } else if (nd == 3) {
+            sc = res.strides[0].integerValue;
+            sh = res.strides[1].integerValue;
+            sw = res.strides[2].integerValue;
+        }
+        if (res.dataPointer && sc >= 0 && sh >= kW2xOut && sw == 1) {
+            uint16_t *s = (uint16_t *)res.dataPointer;
+            const size_t plane = (size_t)kW2xOut * (size_t)kW2xOut;
+            const size_t row_bytes = (size_t)kW2xOut * sizeof(float);
+            for (int c = 0; c < 3; c++) {
+                vImage_Buffer src = {
+                    .data = s + (size_t)c * (size_t)sc,
+                    .height = kW2xOut,
+                    .width = kW2xOut,
+                    .rowBytes = (size_t)sh * sizeof(uint16_t)
+                };
+                vImage_Buffer out = {
+                    .data = dst + (size_t)c * plane,
+                    .height = kW2xOut,
+                    .width = kW2xOut,
+                    .rowBytes = row_bytes
+                };
+                if (vImageConvert_Planar16FtoPlanarF(&src, &out, kvImageNoFlags) != kvImageNoError) {
+                    return -7;
+                }
+            }
+            return 0;
+        }
     }
     for (int i = 0; i < expect; i++) {
         dst[i] = res[i].floatValue;
