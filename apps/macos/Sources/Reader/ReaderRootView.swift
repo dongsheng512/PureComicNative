@@ -3,6 +3,84 @@ import DaemonClient
 import DesignSystem
 import SwiftUI
 
+@MainActor
+final class HoldCKeyMonitor {
+    nonisolated(unsafe) private var keyMonitor: Any?
+    nonisolated(unsafe) private var resignObserver: NSObjectProtocol?
+    private var isHolding = false
+    private var onChange: ((Bool) -> Void)?
+
+    func start(
+        canHandle: @escaping @MainActor () -> Bool,
+        onChange: @escaping @MainActor (Bool) -> Void
+    ) {
+        stop()
+        self.onChange = onChange
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
+            let mods = event.modifierFlags.intersection([.command, .control, .option])
+            guard mods.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "c" else {
+                return event
+            }
+            let isDown = event.type == .keyDown
+            let isRepeat = event.isARepeat
+            let handled = MainActor.assumeIsolated {
+                guard let self else { return false }
+                if !isDown {
+                    guard self.isHolding else { return false }
+                    self.isHolding = false
+                    self.onChange?(false)
+                    return true
+                }
+                guard canHandle(), !ReaderKeyboardGuard.isTextInputActive() else {
+                    return false
+                }
+                if !isRepeat {
+                    self.isHolding = true
+                    self.onChange?(true)
+                }
+                return true
+            }
+            return handled ? nil : event
+        }
+        resignObserver = NotificationCenter.default.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.isHolding else { return }
+                self.isHolding = false
+                self.onChange?(false)
+            }
+        }
+    }
+
+    func stop() {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+            self.keyMonitor = nil
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+            self.resignObserver = nil
+        }
+        if isHolding {
+            isHolding = false
+            onChange?(false)
+        }
+        onChange = nil
+    }
+
+    deinit {
+        if let keyMonitor {
+            NSEvent.removeMonitor(keyMonitor)
+        }
+        if let resignObserver {
+            NotificationCenter.default.removeObserver(resignObserver)
+        }
+    }
+}
+
 public struct ReaderRootView: View {
     @Bindable var vm: ReaderViewModel
 
@@ -23,6 +101,8 @@ public struct ReaderRootView: View {
     @State var confirmingClearCache = false
     @State var clearConfirmTask: Task<Void, Never>?
     @State var hideTimerTask: Task<Void, Never>?
+    @State var lastWakeChromeAt: ContinuousClock.Instant?
+    @State var holdCMonitor = HoldCKeyMonitor()
     @Namespace var modeNamespace
 
     public init(vm: ReaderViewModel) {
@@ -126,6 +206,10 @@ public struct ReaderRootView: View {
                 if !vm.isChromeHidden {
                     floatingTopBar
                         .transition(.move(edge: .top).combined(with: .opacity))
+                } else {
+                    // Preserve frameless window drag handle while HUD is auto-hidden
+                    WindowDragArea()
+                        .frame(height: 28)
                 }
                 Spacer()
                 if !vm.isChromeHidden && vm.totalPages > 0 {
@@ -137,9 +221,9 @@ public struct ReaderRootView: View {
             .ignoresSafeArea(.container, edges: .top)
 
             // Hold-C original comparison badge, AI busy progress pill, & edge boundary toast
-            if vm.showOriginalComparison && vm.isShowingEnhanced {
+            if vm.showOriginalComparison && vm.isShowingAnyEnhanced {
                 VStack {
-                    Text("正在对比原图 · 松开 C 恢复增强")
+                    Text(compareOriginalBadgeText)
                         .font(.caption.weight(.medium))
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
@@ -166,7 +250,7 @@ public struct ReaderRootView: View {
                     HStack(spacing: 7) {
                         ProgressView()
                             .controlSize(.mini)
-                        Text("正在使用 \(vm.selectedProfile.displayName) 增强当前页…")
+                        Text(enhancingStatusPillText)
                             .font(.caption.weight(.medium))
                     }
                     .padding(.horizontal, 14)
@@ -295,22 +379,52 @@ public struct ReaderRootView: View {
         }
         .onAppear {
             scheduleAutoHide()
+            holdCMonitor.start(
+                canHandle: {
+                    !isEditingPage && NSApp.keyWindow != nil && (vm.hostWindow == nil || vm.hostWindow === NSApp.keyWindow)
+                },
+                onChange: { comparing in
+                    vm.showOriginalComparison = comparing
+                }
+            )
         }
         .onDisappear {
             cancelAutoHide()
+            holdCMonitor.stop()
         }
         .background {
             keyboardShortcutsLayer
         }
     }
 
+    private var compareOriginalBadgeText: String {
+        if case .partial(let done, let total) = vm.visibleEnhanceState {
+            return "正在对比原图（已增强 \(done)/\(total) 页）· 松开 C 恢复"
+        }
+        return "正在对比原图 · 松开 C 恢复增强"
+    }
+
+    private var enhancingStatusPillText: String {
+        if case .partial(let done, let total) = vm.visibleEnhanceState {
+            return "已增强 \(done)/\(total) 页 · 正在精修其余页…"
+        }
+        return "正在使用 \(vm.selectedProfile.displayName) 增强当前页…"
+    }
 
     func wakeChrome() {
+        let now = ContinuousClock.now
         if vm.isChromeHidden {
             withAnimation(.easeOut(duration: 0.18)) {
                 vm.isChromeHidden = false
             }
+            lastWakeChromeAt = now
+            scheduleAutoHide()
+            return
         }
+        if let last = lastWakeChromeAt, now - last < .milliseconds(200) {
+            return
+        }
+        lastWakeChromeAt = now
         scheduleAutoHide()
     }
 

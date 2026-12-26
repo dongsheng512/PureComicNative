@@ -1,4 +1,4 @@
-import DaemonClient
+@testable import DaemonClient
 import Darwin
 import Foundation
 import Testing
@@ -242,5 +242,48 @@ struct DaemonClientTests {
         #expect(AppTerminationPolicy.shouldConfirmQuit(wholeBookJobs: 0, readerEnhancing: false, libraryImporting: true) == true)
         #expect(AppTerminationPolicy.shutdownGraceTimeout(hasActiveWork: true) >= 7.0)
         #expect(AppTerminationPolicy.shutdownGraceTimeout(activeWholeBookJobs: 2) >= 7.0)
+    }
+
+    @Test("RawStdoutFrame decodes responses and daemon events in a single pass")
+    func rawStdoutFrameSinglePassDecode() throws {
+        let decoder = JSONDecoder()
+
+        let respJSON = Data(#"{"id":7,"result":{"pong":true,"protocolVersion":1,"pid":123}}"#.utf8)
+        if case .response(let id) = try decoder.decode(RawStdoutFrame.self, from: respJSON) {
+            #expect(id == 7)
+        } else {
+            Issue.record("Expected .response frame")
+        }
+
+        let readyJSON = Data(#"{"event":"daemon.ready","payload":{"protocolVersion":1,"pid":999}}"#.utf8)
+        if case .ready(let payload) = try decoder.decode(RawStdoutFrame.self, from: readyJSON) {
+            #expect(payload.protocolVersion == 1)
+            #expect(payload.pid == 999)
+        } else {
+            Issue.record("Expected .ready frame")
+        }
+
+        let progressJSON = Data(#"{"event":"job.progress","payload":{"jobId":"j1","stage":"enhancing","pagesDone":3,"pagesTotal":10}}"#.utf8)
+        if case .progress(let payload) = try decoder.decode(RawStdoutFrame.self, from: progressJSON) {
+            #expect(payload.jobId == "j1")
+            #expect(payload.pagesDone == 3)
+            #expect(payload.pagesTotal == 10)
+        } else {
+            Issue.record("Expected .progress frame")
+        }
+
+        let unknownJSON = Data(#"{"event":"future.event","payload":{"foo":"bar"}}"#.utf8)
+        if case .unknownEvent(let name) = try decoder.decode(RawStdoutFrame.self, from: unknownJSON) {
+            #expect(name == "future.event")
+        } else {
+            Issue.record("Expected .unknownEvent frame")
+        }
+
+        let emptyJSON = Data("{}".utf8)
+        if case .empty = try decoder.decode(RawStdoutFrame.self, from: emptyJSON) {
+            // ok
+        } else {
+            Issue.record("Expected .empty frame")
+        }
     }
 }

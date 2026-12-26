@@ -43,6 +43,14 @@ pub async fn collect_doctor(
     engine: Arc<dyn UpscaleEngine>,
 ) -> AppResult<DoctorReport> {
     let gpus = engine.list_gpus().await.unwrap_or_default();
+    let status = engine.status();
+    let cfg_clone = cfg.clone();
+    tokio::task::spawn_blocking(move || build_doctor_report(&cfg_clone, status, gpus))
+        .await
+        .map_err(|e| crate::error::AppError::internal(format!("doctor join: {e}")))
+}
+
+fn build_doctor_report(cfg: &AppConfig, engine: EngineStatus, gpus: Vec<GpuInfo>) -> DoctorReport {
     let free = fs2::available_space(&cfg.work_root)
         .ok()
         .or_else(|| fs2::available_space(std::env::temp_dir()).ok());
@@ -52,9 +60,10 @@ pub async fn collect_doctor(
     }
     let resolved =
         comic_engines::resolve_waifu2x_paths(cfg.waifu2x_bin.as_deref(), cfg.models_dir.as_deref());
-    Ok(DoctorReport {
+    let unrar_resolved = crate::unrar::resolve_unrar(cfg);
+    DoctorReport {
         app_version: env!("CARGO_PKG_VERSION").into(),
-        engine: engine.status(),
+        engine,
         gpus,
         work_root: cfg.work_root.display().to_string(),
         use_mock_engine: cfg.use_mock_engine,
@@ -80,9 +89,9 @@ pub async fn collect_doctor(
         } else {
             cfg.extract_concurrency
         },
-        unrar_binary: crate::unrar::resolve_unrar(cfg).map(|p| p.display().to_string()),
-        unrar_found: crate::unrar::resolve_unrar(cfg).is_some(),
-    })
+        unrar_binary: unrar_resolved.as_ref().map(|p| p.display().to_string()),
+        unrar_found: unrar_resolved.is_some(),
+    }
 }
 
 /// 路径脱敏：`$HOME` → `~`，`work_root` → `$WORK`。诊断包会离开本机，
@@ -101,10 +110,39 @@ fn redact(text: &str, cfg: &AppConfig) -> String {
     s
 }
 
+fn read_file_tail(path: &Path, max_bytes: usize) -> std::io::Result<Vec<u8>> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let mut file = std::fs::File::open(path)?;
+    let len = file.metadata()?.len();
+    let max_u64 = max_bytes as u64;
+    if len > max_u64 {
+        file.seek(SeekFrom::End(-(max_u64 as i64)))?;
+    }
+    let mut buf = Vec::with_capacity(len.min(max_u64) as usize);
+    file.take(max_u64).read_to_end(&mut buf)?;
+    Ok(buf)
+}
+
 /// Write a small diagnostics zip under `out_dir` (or work_root/diagnostics).
 pub async fn export_diagnostics_zip(
     cfg: &AppConfig,
     engine: Arc<dyn UpscaleEngine>,
+    out_dir: Option<&Path>,
+) -> AppResult<PathBuf> {
+    let report = collect_doctor(cfg, engine).await?;
+    let cfg_clone = cfg.clone();
+    let out_dir_buf = out_dir.map(|p| p.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        write_diagnostics_zip(&cfg_clone, &report, out_dir_buf.as_deref())
+    })
+    .await
+    .map_err(|e| crate::error::AppError::internal(format!("diagnostics join: {e}")))?
+}
+
+fn write_diagnostics_zip(
+    cfg: &AppConfig,
+    report: &DoctorReport,
     out_dir: Option<&Path>,
 ) -> AppResult<PathBuf> {
     use std::fs::File;
@@ -112,7 +150,6 @@ pub async fn export_diagnostics_zip(
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
 
-    let report = collect_doctor(cfg, engine).await?;
     let dir = out_dir
         .map(|p| p.to_path_buf())
         .unwrap_or_else(|| cfg.work_root.join("diagnostics"));
@@ -127,35 +164,56 @@ pub async fn export_diagnostics_zip(
     let mut zip = ZipWriter::new(file);
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
 
-    let json = serde_json::to_vec_pretty(&report)?;
+    let json = serde_json::to_vec_pretty(report)?;
     let json_redacted = redact(&String::from_utf8_lossy(&json), cfg);
     zip.start_file("doctor.json", opts)
         .map_err(|e| crate::error::AppError::internal(format!("zip: {e}")))?;
     zip.write_all(json_redacted.as_bytes())?;
 
-    // include recent job logs (redacted paths partially — keep basenames)
+    // include up to 5 most recent jobs (redacted paths partially — keep basenames)
     if let Ok(rd) = std::fs::read_dir(cfg.jobs_dir()) {
-        let mut count = 0;
-        for e in rd.flatten() {
+        let mut job_dirs: Vec<(SystemTime, PathBuf, String)> = rd
+            .flatten()
+            .filter_map(|e| {
+                let p = e.path();
+                if !p.is_dir() {
+                    return None;
+                }
+                let modified = e
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
+                Some((modified, p, e.file_name().to_string_lossy().into_owned()))
+            })
+            .collect();
+        job_dirs.sort_by_key(|b| std::cmp::Reverse(b.0));
+
+        let mut count = 0usize;
+        for (_, job_dir, dir_name) in job_dirs {
             if count >= 5 {
                 break;
             }
-            let log = e.path().join("job.log");
+            let mut included = false;
+            let log = job_dir.join("job.log");
             if log.is_file() {
                 if let Ok(data) = std::fs::read_to_string(&log) {
-                    let name = format!("jobs/{}/job.log", e.file_name().to_string_lossy());
+                    let name = format!("jobs/{dir_name}/job.log");
                     let _ = zip.start_file(name, opts);
                     let _ = zip.write_all(redact(&data, cfg).as_bytes());
-                    count += 1;
+                    included = true;
                 }
             }
-            let man = e.path().join("manifest.json");
+            let man = job_dir.join("manifest.json");
             if man.is_file() {
                 if let Ok(data) = std::fs::read_to_string(&man) {
-                    let name = format!("jobs/{}/manifest.json", e.file_name().to_string_lossy());
+                    let name = format!("jobs/{dir_name}/manifest.json");
                     let _ = zip.start_file(name, opts);
                     let _ = zip.write_all(redact(&data, cfg).as_bytes());
+                    included = true;
                 }
+            }
+            if included {
+                count += 1;
             }
         }
     }
@@ -176,14 +234,9 @@ pub async fn export_diagnostics_zip(
             .join("daemon.log")
     };
     if daemon_log_path.is_file() {
-        if let Ok(bytes) = std::fs::read(&daemon_log_path) {
-            const MAX_LOG_TAIL: usize = 256 * 1024;
-            let tail = if bytes.len() > MAX_LOG_TAIL {
-                &bytes[bytes.len() - MAX_LOG_TAIL..]
-            } else {
-                &bytes[..]
-            };
-            let text = String::from_utf8_lossy(tail);
+        const MAX_LOG_TAIL: usize = 256 * 1024;
+        if let Ok(tail) = read_file_tail(&daemon_log_path, MAX_LOG_TAIL) {
+            let text = String::from_utf8_lossy(&tail);
             let _ = zip.start_file("daemon.log", opts);
             let _ = zip.write_all(redact(&text, cfg).as_bytes());
         }
@@ -246,5 +299,64 @@ mod tests {
         std::io::Read::read_to_string(&mut entry, &mut content).unwrap();
         assert!(!content.contains(&home));
         assert!(content.contains("~/Books/a.cbz"));
+    }
+
+    #[tokio::test]
+    async fn export_diagnostics_caps_manifest_only_jobs_and_tails_large_log() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = AppConfig {
+            work_root: dir.path().join("work"),
+            allow_mock_fallback: true,
+            ..Default::default()
+        };
+        cfg.ensure_dirs().unwrap();
+        for i in 0..8 {
+            let jd = cfg.jobs_dir().join(format!("job-{i}"));
+            std::fs::create_dir_all(&jd).unwrap();
+            std::fs::write(jd.join("manifest.json"), format!("{{\"i\":{i}}}")).unwrap();
+        }
+        let log_dir = dir.path().join("logs");
+        std::fs::create_dir_all(&log_dir).unwrap();
+        let log_path = log_dir.join("daemon.log");
+        let mut big = vec![b'A'; 300 * 1024];
+        big.extend_from_slice(b"TAIL_MARKER_12345\n");
+        std::fs::write(&log_path, &big).unwrap();
+
+        let tail = read_file_tail(&log_path, 256 * 1024).unwrap();
+        assert_eq!(tail.len(), 256 * 1024);
+        assert!(tail.ends_with(b"TAIL_MARKER_12345\n"));
+
+        let report = DoctorReport {
+            app_version: "test".into(),
+            engine: comic_engines::MockEngine::default().status(),
+            gpus: vec![],
+            work_root: cfg.work_root.display().to_string(),
+            use_mock_engine: true,
+            os: "macos".into(),
+            arch: "aarch64".into(),
+            free_work_bytes: None,
+            jobs_on_disk: 8,
+            timestamp: "now".into(),
+            host_target: "darwin-arm64".into(),
+            waifu2x_binary: None,
+            waifu2x_models: None,
+            waifu2x_bundle_found: false,
+            enhance_mode: "directory".into(),
+            waifu2x_jobs: "2:2:2".into(),
+            extract_concurrency: 2,
+            unrar_binary: None,
+            unrar_found: false,
+        };
+        let zip_path = write_diagnostics_zip(&cfg, &report, None).unwrap();
+        let file = std::fs::File::open(&zip_path).unwrap();
+        let mut archive = zip::ZipArchive::new(file).unwrap();
+        let mut manifest_count = 0usize;
+        for i in 0..archive.len() {
+            let name = archive.by_index(i).unwrap().name().to_string();
+            if name.starts_with("jobs/") && name.ends_with("/manifest.json") {
+                manifest_count += 1;
+            }
+        }
+        assert_eq!(manifest_count, 5);
     }
 }

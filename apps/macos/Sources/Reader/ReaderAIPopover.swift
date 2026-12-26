@@ -7,10 +7,20 @@ extension ReaderRootView {
         if !vm.aiEnhanceOn {
             return "一键开启 AI 超分增强 (⌘⇧A)"
         }
-        if vm.isEnhancing && !vm.isShowingEnhanced {
-            return "正在增强当前页（点击暂停）"
+        switch vm.visibleEnhanceState {
+        case .none:
+            if vm.isEnhancing {
+                return "正在增强当前页（点击暂停）"
+            }
+            return "AI 增强已开启（点击关闭）"
+        case .partial(let done, let total):
+            if vm.isEnhancing {
+                return "已增强 \(done)/\(total) 页，正在精修其余页 · 按住 C 对比原图"
+            }
+            return "部分页面已增强 (\(done)/\(total)) · 按住 C 对比原图"
+        case .complete:
+            return "当前页已增强 · 按住 C 对比原图（点击关闭）"
         }
-        return "当前页已增强 · 按住 C 对比原图（点击关闭）"
     }
 
     var aiPopover: some View {

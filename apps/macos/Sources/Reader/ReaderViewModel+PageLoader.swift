@@ -81,10 +81,16 @@ extension ReaderViewModel {
             return out
         }
         guard sessionGeneration == gen, sourcePath == src else { return }
+        var updatedSizes = pixelSizes
+        var changed = false
         for (idx, size) in probed {
-            if let size, pixelSizes[idx] == nil {
-                pixelSizes[idx] = size
+            if let size, updatedSizes[idx] == nil {
+                updatedSizes[idx] = size
+                changed = true
             }
+        }
+        if changed {
+            pixelSizes = updatedSizes
         }
     }
 
@@ -141,14 +147,20 @@ extension ReaderViewModel {
                 return collected
             }
             guard sessionGeneration == gen, sourcePath == src else { return }
+            var updatedSizes = pixelSizes
+            var sizesChanged = false
             for (idx, size, cg) in results {
-                if let size, pixelSizes[idx] == nil {
-                    pixelSizes[idx] = size
+                if let size, updatedSizes[idx] == nil {
+                    updatedSizes[idx] = size
+                    sizesChanged = true
                 }
                 if let cg {
                     originalImages[idx] = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
                     decodedOriginalMaxPx[idx] = maxPx
                 }
+            }
+            if sizesChanged {
+                pixelSizes = updatedSizes
             }
         }
         let vis = visibleImages
@@ -284,6 +296,28 @@ extension ReaderViewModel {
         decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { abs($0.key - center) <= radius }
 
         // Avoid holding two 4K bitmaps for off-screen pages when AI enhanced bitmap is already cached
+        if aiEnhanceOn && !showOriginalComparison {
+            for idx in Array(originalImages.keys) where !visSet.contains(idx) && enhancedImages[idx] != nil {
+                originalImages.removeValue(forKey: idx)
+                decodedOriginalMaxPx.removeValue(forKey: idx)
+            }
+        }
+    }
+
+    public func evictWebtoonDistantImages(margin: Int = 4) {
+        guard let keep = WebtoonStripMath.retentionRange(
+            visibleIndexes: Array(webtoonVisibleIndexes),
+            fallbackCenter: pageIndex,
+            pageCount: totalPages,
+            margin: margin
+        ) else { return }
+        let visSet = Set(visibleIndexes)
+        originalImages = originalImages.filter { keep.contains($0.key) }
+        enhancedImages = enhancedImages.filter { keep.contains($0.key) }
+        instantPreviewImages = instantPreviewImages.filter { visSet.contains($0.key) }
+        decodedOriginalMaxPx = decodedOriginalMaxPx.filter { keep.contains($0.key) }
+        decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { keep.contains($0.key) }
+
         if aiEnhanceOn && !showOriginalComparison {
             for idx in Array(originalImages.keys) where !visSet.contains(idx) && enhancedImages[idx] != nil {
                 originalImages.removeValue(forKey: idx)

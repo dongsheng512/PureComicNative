@@ -1102,7 +1102,6 @@ fn extract_folder(
         let (idx, page) = r?;
         pages[idx] = Some(page);
         done += 1;
-        manifest.pages = pages.iter().filter_map(|p| p.clone()).collect();
         report_extract(
             on_progress.as_deref_mut(),
             done,

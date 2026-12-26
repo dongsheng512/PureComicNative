@@ -28,6 +28,33 @@ struct MainWorkspaceView: View {
 
             floatingGlassTopBar
         }
+        .overlay(alignment: .bottom) {
+            enhanceToastOverlay
+        }
+        .animation(
+            .spring(response: 0.28, dampingFraction: 0.86),
+            value: enhanceToastToken
+        )
+        .task(id: coordinator.enhanceVM.bannerMessage) {
+            guard let msg = coordinator.enhanceVM.bannerMessage else { return }
+            try? await Task.sleep(for: .seconds(3.5))
+            guard !Task.isCancelled else { return }
+            if coordinator.enhanceVM.bannerMessage == msg {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    coordinator.enhanceVM.bannerMessage = nil
+                }
+            }
+        }
+        .task(id: coordinator.enhanceVM.errorMessage) {
+            guard let err = coordinator.enhanceVM.errorMessage else { return }
+            try? await Task.sleep(for: .seconds(6.0))
+            guard !Task.isCancelled else { return }
+            if coordinator.enhanceVM.errorMessage == err {
+                withAnimation(.easeOut(duration: 0.2)) {
+                    coordinator.enhanceVM.errorMessage = nil
+                }
+            }
+        }
         .background(
             WindowChromeConfigurator(hideTrafficLights: false, barHeight: 52) { fullScreen in
                 withAnimation(.easeInOut(duration: 0.2)) {
@@ -40,6 +67,83 @@ struct MainWorkspaceView: View {
                 searchFocused = true
             }
         }
+    }
+
+    private var enhanceToastToken: String? {
+        if let err = coordinator.enhanceVM.errorMessage {
+            return "err:\(err)"
+        }
+        if let msg = coordinator.enhanceVM.bannerMessage {
+            return "msg:\(msg)"
+        }
+        return nil
+    }
+
+    private var hasLibraryToastVisible: Bool {
+        coordinator.mainTab == .library && (
+            coordinator.libraryVM.errorMessage != nil || coordinator.libraryVM.bannerMessage != nil
+        )
+    }
+
+    @ViewBuilder
+    private var enhanceToastOverlay: some View {
+        let bottomPadding: CGFloat = hasLibraryToastVisible ? 70 : 22
+        if let err = coordinator.enhanceVM.errorMessage {
+            toastCapsule(
+                icon: "exclamationmark.triangle.fill",
+                iconColor: .red,
+                tint: Color.red.opacity(0.22),
+                message: err,
+                lineLimit: 2
+            ) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    coordinator.enhanceVM.errorMessage = nil
+                }
+            }
+            .padding(.bottom, bottomPadding)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let msg = coordinator.enhanceVM.bannerMessage {
+            toastCapsule(
+                icon: "checkmark.circle.fill",
+                iconColor: .green,
+                tint: Color.green.opacity(0.18),
+                message: msg,
+                lineLimit: 1
+            ) {
+                withAnimation(.easeOut(duration: 0.18)) {
+                    coordinator.enhanceVM.bannerMessage = nil
+                }
+            }
+            .padding(.bottom, bottomPadding)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func toastCapsule(
+        icon: String,
+        iconColor: Color,
+        tint: Color,
+        message: String,
+        lineLimit: Int,
+        onDismiss: @escaping () -> Void
+    ) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: icon)
+                .foregroundStyle(iconColor)
+            Text(message)
+                .font(.callout.weight(.medium))
+                .lineLimit(lineLimit)
+            Button(action: onDismiss) {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundStyle(.secondary)
+            }
+            .buttonStyle(.plain)
+            .help("关闭提示")
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+        .adaptiveGlassCapsule(interactive: true, tint: tint)
+        .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
     }
 
     private var floatingGlassTopBar: some View {

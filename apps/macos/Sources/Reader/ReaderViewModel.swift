@@ -38,7 +38,14 @@ public final class ReaderViewModel {
     public var enhancedFiles: [Int: ReaderPageFile] = [:]
     public var enhancedImages: [Int: NSImage] = [:]
     public var instantPreviewImages: [Int: NSImage] = [:]
-    public var pixelSizes: [Int: CGSize] = [:]
+    public var pixelSizes: [Int: CGSize] = [:] {
+        didSet {
+            recomputeWebtoonMetrics()
+        }
+    }
+    public private(set) var estimatedWebtoonAspect: CGFloat = WebtoonStripMath.defaultAspect
+    public private(set) var webtoonNaturalWidth: CGFloat?
+    @ObservationIgnored internal var webtoonMetricsRecomputeCount: Int = 0
 
     // Webtoon virtual strip tracking
     public var webtoonVisibleIndexes: Set<Int> = []
@@ -88,6 +95,7 @@ public final class ReaderViewModel {
     var lastNavigationDir: Int = 1
     var lastPageTurnAt: Date?
     var preloadTask: Task<Void, Never>?
+    var webtoonLoadTask: Task<Void, Never>?
     var aiSyncTask: Task<Void, Never>?
     var edgeToastTask: Task<Void, Never>?
     var thumbnailBatchTask: Task<Void, Never>?
@@ -141,21 +149,40 @@ public final class ReaderViewModel {
         return current.isEmpty ? lastValidPageImages : current
     }
 
+    public enum EnhanceVisibleState: Equatable, Sendable {
+        case none
+        case partial(done: Int, total: Int)
+        case complete
+    }
+
+    public var visibleEnhanceState: EnhanceVisibleState {
+        guard aiEnhanceOn, !visibleIndexes.isEmpty else { return .none }
+        let done = visibleIndexes.filter { enhancedImages[$0] != nil }.count
+        if done == 0 { return .none }
+        if done == visibleIndexes.count { return .complete }
+        return .partial(done: done, total: visibleIndexes.count)
+    }
+
     public var isShowingEnhanced: Bool {
-        aiEnhanceOn && !visibleIndexes.isEmpty && visibleIndexes.allSatisfy { enhancedImages[$0] != nil }
+        visibleEnhanceState == .complete
     }
 
-    public var estimatedWebtoonAspect: CGFloat {
-        let aspects = pixelSizes.values.compactMap { s -> CGFloat? in
-            guard s.width > 0, s.height > 0 else { return nil }
-            return s.height / s.width
+    public var isShowingAnyEnhanced: Bool {
+        visibleEnhanceState != .none
+    }
+
+    private func recomputeWebtoonMetrics() {
+        webtoonMetricsRecomputeCount += 1
+        var aspects: [CGFloat] = []
+        var widths: [CGFloat] = []
+        aspects.reserveCapacity(pixelSizes.count)
+        widths.reserveCapacity(pixelSizes.count)
+        for s in pixelSizes.values where s.width > 0 && s.height > 0 {
+            aspects.append(s.height / s.width)
+            widths.append(s.width)
         }
-        return WebtoonStripMath.medianSample(aspects) ?? WebtoonStripMath.defaultAspect
-    }
-
-    public var webtoonNaturalWidth: CGFloat? {
-        let widths = pixelSizes.values.map(\.width).filter { $0 > 0 }
-        return WebtoonStripMath.medianSample(widths)
+        estimatedWebtoonAspect = WebtoonStripMath.medianSample(aspects) ?? WebtoonStripMath.defaultAspect
+        webtoonNaturalWidth = WebtoonStripMath.medianSample(widths)
     }
 
     public var currentContentSize: ContentSize? {
@@ -208,6 +235,8 @@ public final class ReaderViewModel {
         aiGeneration &+= 1
         preloadTask?.cancel()
         preloadTask = nil
+        webtoonLoadTask?.cancel()
+        webtoonLoadTask = nil
         aiSyncTask?.cancel()
         aiSyncTask = nil
         touchTask?.cancel()
@@ -335,6 +364,8 @@ public final class ReaderViewModel {
         }
 
         saveCurrentPref(persistView: true)
+        webtoonLoadTask?.cancel()
+        webtoonLoadTask = nil
         Task {
             if viewMode == .page {
                 await loadVisibleAndPreload()
@@ -464,15 +495,20 @@ public final class ReaderViewModel {
             saveCurrentPref()
             scheduleTouchLibrary()
         }
-        let window = WebtoonStripMath.expandStripPrefetch(
-            indexes: webtoonVisibleIndexes.sorted(),
-            pageCount: totalPages,
-            extra: 2
-        )
-        Task { [weak self] in
-            guard let self else { return }
+        webtoonLoadTask?.cancel()
+        let gen = sessionGeneration
+        webtoonLoadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(45))
+            guard !Task.isCancelled, let self, self.sessionGeneration == gen, self.viewMode == .webtoon else { return }
+            let visibleSnapshot = self.webtoonVisibleIndexes.sorted()
+            let window = WebtoonStripMath.expandStripPrefetch(
+                indexes: visibleSnapshot,
+                pageCount: self.totalPages,
+                extra: 2
+            )
             await self.ensurePagesLoaded(window)
-            self.evictDistantImages(center: self.pageIndex, radius: 2)
+            guard !Task.isCancelled, self.sessionGeneration == gen, self.viewMode == .webtoon else { return }
+            self.evictWebtoonDistantImages(margin: 4)
             if self.aiEnhanceOn {
                 self.scheduleAiSync()
             }
@@ -491,6 +527,9 @@ public final class ReaderViewModel {
         sessionGeneration &+= 1
         aiGeneration &+= 1
         preloadTask?.cancel()
+        preloadTask = nil
+        webtoonLoadTask?.cancel()
+        webtoonLoadTask = nil
         aiSyncTask?.cancel()
         touchTask?.cancel()
         thumbnailBatchTask?.cancel()
@@ -521,7 +560,10 @@ public final class ReaderViewModel {
         inFlightAiPages.removeAll()
         inFlightAiSignature = ""
         needsAiResyncAfterInFlight = false
-        try? await client.unloadReaderModels()
+        let client = self.client
+        Task {
+            try? await client.unloadReaderModels()
+        }
         await onBackToLibrary?()
     }
 

@@ -17,6 +17,8 @@ struct LibraryTableView: View {
     let onAddToCollection: (String, String) -> Void
     let onRemoveEntry: (LibraryEntry) -> Void
 
+    @State private var rowSelection = Set<LibraryEntry.ID>()
+
     var body: some View {
         VStack(spacing: 0) {
             if !collectionItems.isEmpty {
@@ -48,7 +50,7 @@ struct LibraryTableView: View {
                 Divider()
             }
 
-            Table(entries) {
+            Table(entries, selection: $rowSelection) {
                 TableColumn("书名") { entry in
                     HStack(spacing: 10) {
                         if isSelectionMode {
@@ -82,16 +84,6 @@ struct LibraryTableView: View {
                         }
                     }
                     .contentShape(Rectangle())
-                    .onTapGesture {
-                        if isSelectionMode {
-                            onToggleSelect(entry.id)
-                        } else {
-                            onOpenBook(entry)
-                        }
-                    }
-                    .contextMenu {
-                        rowContextMenu(entry)
-                    }
                 }
                 .width(min: 240, ideal: 360)
 
@@ -110,9 +102,7 @@ struct LibraryTableView: View {
                 .width(64)
 
                 TableColumn("进度") { entry in
-                    let pct = entry.pageCount > 0
-                        ? min(1.0, Double(entry.lastReadPage + (entry.lastReadPage > 0 ? 1 : 0)) / Double(entry.pageCount))
-                        : 0
+                    let pct = ShelfModel.entryProgressRatio(entry)
                     HStack(spacing: 8) {
                         ProgressView(value: pct)
                             .progressViewStyle(.linear)
@@ -133,6 +123,59 @@ struct LibraryTableView: View {
                     }
                 }
                 .width(84)
+            }
+            .contextMenu(forSelectionType: LibraryEntry.ID.self) { ids in
+                selectionContextMenu(ids)
+            } primaryAction: { ids in
+                handlePrimaryAction(ids)
+            }
+            .onChange(of: rowSelection) { _, newValue in
+                guard isSelectionMode else { return }
+                let added = newValue.subtracting(selectedEntryIds)
+                let removed = selectedEntryIds.subtracting(newValue)
+                for id in added { onToggleSelect(id) }
+                for id in removed { onToggleSelect(id) }
+            }
+            .onChange(of: selectedEntryIds) { _, newValue in
+                guard isSelectionMode, rowSelection != newValue else { return }
+                rowSelection = newValue
+            }
+            .onChange(of: isSelectionMode) { _, active in
+                rowSelection = active ? selectedEntryIds : []
+            }
+        }
+    }
+
+    private func handlePrimaryAction(_ ids: Set<LibraryEntry.ID>) {
+        guard let firstId = ids.first,
+              let entry = entries.first(where: { $0.id == firstId }) else { return }
+        if isSelectionMode {
+            onToggleSelect(entry.id)
+        } else {
+            onOpenBook(entry)
+        }
+    }
+
+    @ViewBuilder
+    private func selectionContextMenu(_ ids: Set<LibraryEntry.ID>) -> some View {
+        let matched = entries.filter { ids.contains($0.id) }
+        if matched.count == 1, let entry = matched.first {
+            rowContextMenu(entry)
+        } else if !matched.isEmpty {
+            let idList = matched.map(\.id)
+            Button("新建合集 (\(matched.count))...") { onCreateCollection(idList) }
+            if !collections.isEmpty {
+                Menu("添加到合集") {
+                    ForEach(collections) { col in
+                        Button(col.title) {
+                            for id in idList { onAddToCollection(id, col.id) }
+                        }
+                    }
+                }
+            }
+            Divider()
+            Button("批量移除 (\(matched.count))", role: .destructive) {
+                for entry in matched { onRemoveEntry(entry) }
             }
         }
     }

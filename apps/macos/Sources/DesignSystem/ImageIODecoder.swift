@@ -90,8 +90,26 @@ public final class CoverDiskCache: Sendable {
 
     public let directoryURL: URL
     public let maxEntries: Int
+    public let pruneEvery: Int
+    public let pruneDebounceSeconds: TimeInterval
 
-    public init(directoryURL: URL? = nil, maxEntries: Int = 250) {
+    private final class PruneState: @unchecked Sendable {
+        var writesSincePrune: Int = 0
+        var pendingWorkItem: DispatchWorkItem?
+        var isPruningQueued: Bool = false
+    }
+
+    private let stateLock = NSLock()
+    private let pruneLock = NSLock()
+    private let pruneQueue = DispatchQueue(label: "app.comic.enhance.cover-cache-prune", qos: .utility)
+    private let pruneState = PruneState()
+
+    public init(
+        directoryURL: URL? = nil,
+        maxEntries: Int = 250,
+        pruneEvery: Int = 30,
+        pruneDebounceSeconds: TimeInterval = 3.0
+    ) {
         if let directoryURL {
             self.directoryURL = directoryURL
         } else {
@@ -105,6 +123,15 @@ public final class CoverDiskCache: Sendable {
                 .appendingPathComponent("cover-thumbs", isDirectory: true)
         }
         self.maxEntries = max(1, maxEntries)
+        self.pruneEvery = max(1, pruneEvery)
+        self.pruneDebounceSeconds = max(0.05, pruneDebounceSeconds)
+    }
+
+    deinit {
+        stateLock.lock()
+        pruneState.pendingWorkItem?.cancel()
+        pruneState.pendingWorkItem = nil
+        stateLock.unlock()
     }
 
     public func fileURL(forKey key: String) -> URL {
@@ -131,11 +158,68 @@ public final class CoverDiskCache: Sendable {
         let opts: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: 0.82]
         CGImageDestinationAddImage(dest, cgImage, opts as CFDictionary)
         if CGImageDestinationFinalize(dest) {
-            pruneIfNeeded()
+            schedulePrune()
         }
     }
 
+    private func schedulePrune() {
+        let shouldDispatchNow: Bool
+        let debounceItem: DispatchWorkItem?
+
+        stateLock.lock()
+        pruneState.pendingWorkItem?.cancel()
+        pruneState.pendingWorkItem = nil
+        pruneState.writesSincePrune += 1
+        if pruneState.writesSincePrune >= pruneEvery {
+            pruneState.writesSincePrune = 0
+            if pruneState.isPruningQueued {
+                shouldDispatchNow = false
+            } else {
+                pruneState.isPruningQueued = true
+                shouldDispatchNow = true
+            }
+            debounceItem = nil
+        } else {
+            shouldDispatchNow = false
+            let item = DispatchWorkItem { [weak self] in
+                guard let self else { return }
+                self.stateLock.lock()
+                self.pruneState.writesSincePrune = 0
+                self.pruneState.pendingWorkItem = nil
+                guard !self.pruneState.isPruningQueued else {
+                    self.stateLock.unlock()
+                    return
+                }
+                self.pruneState.isPruningQueued = true
+                self.stateLock.unlock()
+
+                self.runQueuedPrune()
+            }
+            pruneState.pendingWorkItem = item
+            debounceItem = item
+        }
+        stateLock.unlock()
+
+        if shouldDispatchNow {
+            pruneQueue.async { [weak self] in
+                self?.runQueuedPrune()
+            }
+        } else if let debounceItem {
+            pruneQueue.asyncAfter(deadline: .now() + pruneDebounceSeconds, execute: debounceItem)
+        }
+    }
+
+    private func runQueuedPrune() {
+        stateLock.lock()
+        pruneState.isPruningQueued = false
+        stateLock.unlock()
+        pruneIfNeeded()
+    }
+
     public func pruneIfNeeded() {
+        pruneLock.lock()
+        defer { pruneLock.unlock() }
+
         let fm = FileManager.default
         guard let urls = try? fm.contentsOfDirectory(
             at: directoryURL,
@@ -163,7 +247,7 @@ public struct AsyncCoverImage: View {
     private let placeholderTitle: String
 
     @State private var loadedImage: NSImage?
-    @State private var didAttempt = false
+    @State private var loadedKey: String = ""
 
     public init(
         path: String?,
@@ -175,22 +259,39 @@ public struct AsyncCoverImage: View {
         self.path = path
         self.maxPixelSize = maxPixelSize
         self.placeholderTitle = placeholderTitle
-        if let path {
-            self.cacheKey = CoverImageCache.cacheKey(
+        let initialKey: String
+        let initialImage: NSImage?
+        if let path, !path.isEmpty {
+            let key = CoverImageCache.cacheKey(
                 path: path,
                 len: coverLen,
                 mtime: coverMtime,
                 maxPixelSize: Int(maxPixelSize)
             )
+            self.cacheKey = key
+            initialImage = CoverImageCache.shared.image(forKey: key)
+            initialKey = initialImage != nil ? key : ""
         } else {
             self.cacheKey = ""
+            initialImage = nil
+            initialKey = ""
         }
+        _loadedImage = State(initialValue: initialImage)
+        _loadedKey = State(initialValue: initialKey)
+    }
+
+    private var displayedImage: NSImage? {
+        guard !cacheKey.isEmpty else { return nil }
+        if loadedKey == cacheKey, let loadedImage {
+            return loadedImage
+        }
+        return CoverImageCache.shared.image(forKey: cacheKey)
     }
 
     public var body: some View {
         Color.clear
             .overlay {
-                if let img = loadedImage {
+                if let img = displayedImage {
                     Image(nsImage: img)
                         .resizable()
                         .scaledToFill()
@@ -218,27 +319,47 @@ public struct AsyncCoverImage: View {
                 }
             }
             .clipped()
+            .onChange(of: cacheKey) { _, newKey in
+                syncFromMemoryCache(forKey: newKey)
+            }
             .task(id: cacheKey) {
                 await loadIfNeeded()
             }
     }
 
     @MainActor
-    private func loadIfNeeded() async {
-        guard let path, !path.isEmpty else {
+    private func syncFromMemoryCache(forKey key: String) {
+        guard !key.isEmpty else {
             loadedImage = nil
+            loadedKey = ""
             return
         }
-        if let cached = CoverImageCache.shared.image(forKey: cacheKey) {
+        if let cached = CoverImageCache.shared.image(forKey: key) {
             loadedImage = cached
+            loadedKey = key
+        } else if loadedKey != key {
+            loadedImage = nil
+            loadedKey = ""
+        }
+    }
+
+    @MainActor
+    private func loadIfNeeded() async {
+        guard let path, !path.isEmpty, !cacheKey.isEmpty else {
+            loadedImage = nil
+            loadedKey = ""
             return
         }
-        if didAttempt && loadedImage != nil {
-            return
-        }
-        didAttempt = true
-        let targetMax = maxPixelSize
         let key = cacheKey
+        if loadedKey == key && loadedImage != nil {
+            return
+        }
+        if let cached = CoverImageCache.shared.image(forKey: key) {
+            loadedImage = cached
+            loadedKey = key
+            return
+        }
+        let targetMax = maxPixelSize
         let cg = await Task.detached(priority: .utility) { () -> CGImage? in
             if let diskHit = CoverDiskCache.shared.loadCGImage(forKey: key, maxPixelSize: targetMax) {
                 return diskHit
@@ -250,9 +371,10 @@ public struct AsyncCoverImage: View {
             CoverDiskCache.shared.store(decoded, forKey: key)
             return decoded
         }.value
-        guard !Task.isCancelled, let cg else { return }
+        guard !Task.isCancelled, key == cacheKey, let cg else { return }
         let nsImage = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-        CoverImageCache.shared.insert(nsImage, forKey: cacheKey)
+        CoverImageCache.shared.insert(nsImage, forKey: key)
         loadedImage = nsImage
+        loadedKey = key
     }
 }

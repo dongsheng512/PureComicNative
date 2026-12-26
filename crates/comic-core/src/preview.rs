@@ -165,25 +165,34 @@ pub async fn preview_page(
     cfg: &AppConfig,
 ) -> AppResult<PreviewResult> {
     let opts = options_from_dto(options)?;
-    let v = archive::validate_source(source, cfg)?;
-    if page_index as usize >= v.page_names.len() {
-        return Err(AppError::invalid(format!(
-            "页索引越界: {} (共 {} 页)",
-            page_index, v.page_count
-        )));
-    }
-    let page_name = v.page_names[page_index as usize].clone();
-
-    let work = cfg
-        .work_root
-        .join("preview")
-        .join(Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&work)?;
-    let before_png = work.join("before.png");
-    let after_png = work.join("after.png");
+    let source_buf = source.to_path_buf();
+    let cfg_prep = cfg.clone();
+    let (page_name, work, before_png, after_png) = tokio::task::spawn_blocking(move || {
+        let v = archive::validate_source(&source_buf, &cfg_prep)?;
+        if page_index as usize >= v.page_names.len() {
+            return Err(AppError::invalid(format!(
+                "页索引越界: {} (共 {} 页)",
+                page_index, v.page_count
+            )));
+        }
+        let page_name = v.page_names[page_index as usize].clone();
+        let work = cfg_prep
+            .work_root
+            .join("preview")
+            .join(Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&work)?;
+        let before_png = work.join("before.png");
+        let after_png = work.join("after.png");
+        if let Err(e) = extract_page_to_png(&source_buf, page_index, &before_png, &cfg_prep) {
+            let _ = std::fs::remove_dir_all(&work);
+            return Err(e);
+        }
+        Ok((page_name, work, before_png, after_png))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("preview prep join: {e}")))??;
 
     let result = async {
-        extract_page_to_png(source, page_index, &before_png, cfg)?;
         enhance_single_file(
             engine.clone(),
             gpu,
@@ -193,8 +202,21 @@ pub async fn preview_page(
             CancellationToken::new(),
         )
         .await?;
-        let (before_data_url, width_before, height_before) = file_to_data_url_preview(&before_png)?;
-        let (after_data_url, width_after, height_after) = file_to_data_url_preview(&after_png)?;
+        let engine_id = engine.status().id;
+        let (
+            before_data_url,
+            width_before,
+            height_before,
+            after_data_url,
+            width_after,
+            height_after,
+        ) = tokio::task::spawn_blocking(move || {
+            let (before_url, wb, hb) = file_to_data_url_preview(&before_png)?;
+            let (after_url, wa, ha) = file_to_data_url_preview(&after_png)?;
+            Ok::<_, AppError>((before_url, wb, hb, after_url, wa, ha))
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("preview encode join: {e}")))??;
         Ok(PreviewResult {
             page_index,
             page_name,
@@ -204,11 +226,14 @@ pub async fn preview_page(
             height_before,
             width_after,
             height_after,
-            engine: engine.status().id,
+            engine: engine_id,
         })
     }
     .await;
-    let _ = std::fs::remove_dir_all(&work);
+    let _ = tokio::task::spawn_blocking(move || {
+        let _ = std::fs::remove_dir_all(&work);
+    })
+    .await;
     result
 }
 

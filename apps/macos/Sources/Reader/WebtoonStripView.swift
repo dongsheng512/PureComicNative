@@ -1,31 +1,67 @@
 import AppKit
 import SwiftUI
 
+private final class WindowTrackingNSView: NSView {
+    var onUpdate: ((NSWindow?, CGFloat) -> Void)?
+    private var lastReportedScale: CGFloat = 0
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        report()
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        report()
+    }
+
+    func report() {
+        let scale = window?.backingScaleFactor ?? window?.screen?.backingScaleFactor ?? 2.0
+        if window != nil || abs(scale - lastReportedScale) > 0.01 {
+            lastReportedScale = scale
+            onUpdate?(window, scale)
+        }
+    }
+}
+
 private struct WindowBgSyncView: NSViewRepresentable {
     let bgColor: NSColor
-    let onWindowAvailable: (NSWindow?) -> Void
+    let onWindowAvailable: (NSWindow?, CGFloat) -> Void
 
-    func makeNSView(context: Context) -> NSView {
-        let view = NSView()
+    func makeNSView(context: Context) -> WindowTrackingNSView {
+        let view = WindowTrackingNSView()
+        view.onUpdate = { [bgColor] win, scale in
+            if let win, win.backgroundColor != bgColor {
+                win.backgroundColor = bgColor
+            }
+            onWindowAvailable(win, scale)
+        }
         DispatchQueue.main.async { [weak view] in
-            view?.window?.backgroundColor = bgColor
-            onWindowAvailable(view?.window)
+            view?.report()
         }
         return view
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        nsView.window?.backgroundColor = bgColor
-        onWindowAvailable(nsView.window)
+    func updateNSView(_ nsView: WindowTrackingNSView, context: Context) {
+        nsView.onUpdate = { [bgColor] win, scale in
+            if let win, win.backgroundColor != bgColor {
+                win.backgroundColor = bgColor
+            }
+            onWindowAvailable(win, scale)
+        }
+        if let win = nsView.window, win.backgroundColor != bgColor {
+            win.backgroundColor = bgColor
+        }
+        nsView.report()
     }
 }
 
 struct WebtoonStripView: View {
     @Bindable var vm: ReaderViewModel
+    @State private var backingScale: CGFloat = 2.0
 
     var body: some View {
         GeometryReader { geo in
-            let backingScale = NSScreen.main?.backingScaleFactor ?? 2.0
             let columnWidth = WebtoonStripMath.stripColumnWidth(
                 viewportWidth: geo.size.width,
                 maxWidth: vm.webtoonMaxWidth,
@@ -80,8 +116,11 @@ struct WebtoonStripView: View {
         }
         .background(vm.bgPreset.swiftUIColor)
         .background(
-            WindowBgSyncView(bgColor: vm.bgPreset.nsColor) { win in
+            WindowBgSyncView(bgColor: vm.bgPreset.nsColor) { win, scale in
                 vm.hostWindow = win
+                if abs(backingScale - scale) > 0.01 {
+                    backingScale = scale
+                }
             }
         )
         .contentShape(Rectangle())

@@ -47,6 +47,10 @@ struct EnhanceFormattersTests {
         let img = EnhanceFormatters.decodeDataURLImage(tinyPngDataUrl)
         #expect(img != nil)
         #expect(EnhanceFormatters.decodeDataURLImage("invalid") == nil)
+
+        let cg = EnhanceFormatters.decodeDataURLCGImage(tinyPngDataUrl)
+        #expect(cg != nil)
+        #expect(EnhanceFormatters.decodeDataURLCGImage("invalid") == nil)
     }
 
     @Test("EngineCatalog filters Golden 3, migrates waifu2x, and clamps scale/noise")

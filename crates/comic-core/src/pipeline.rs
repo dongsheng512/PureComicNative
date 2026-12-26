@@ -156,7 +156,12 @@ async fn run_job_inner(
         let output_dir = m.output.dir.clone();
         drop(m);
         // assert_disk_ok 已经 validate_source 一次；不要再开一遍归档。
-        assert_disk_ok(&source, params, &cfg, Some(&output_dir))?;
+        let cfg_est = cfg.clone();
+        tokio::task::spawn_blocking(move || {
+            assert_disk_ok(&source, params, &cfg_est, Some(&output_dir))
+        })
+        .await
+        .map_err(|e| AppError::internal(format!("磁盘检查 join: {e}")))??;
     }
 
     if cancel.is_cancelled() {
@@ -628,7 +633,7 @@ async fn enhance_directory_batch(
     cancel: CancellationToken,
     on_progress: Option<ProgressCallback>,
 ) -> AppResult<()> {
-    const GROUP_SIZE: usize = 20;
+    const GROUP_SIZE: usize = 6;
 
     let out_dir = {
         let m = manifest.read().await;
@@ -847,7 +852,7 @@ async fn enhance_directory_batch(
                 return Err(e);
             }
             m.save()?;
-            warn!(error = %e, done, "directory enhance partial; exporting done pages");
+            warn!(error = %e, done, "directory enhance partial; deferring to completeness check");
             Ok(())
         }
     }
