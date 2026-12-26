@@ -123,12 +123,6 @@ struct PreheatParams: Encodable {
     let options: EnhanceOptionsDto?
 }
 
-struct RawFrameHeader: Decodable {
-    let id: UInt64?
-    let event: String?
-    let error: DaemonRpcError?
-}
-
 struct RawResponseEnvelope<ResultType: Decodable>: Decodable {
     let id: UInt64
     let result: ResultType?
@@ -138,4 +132,40 @@ struct RawResponseEnvelope<ResultType: Decodable>: Decodable {
 struct RawEventEnvelope<Payload: Decodable>: Decodable {
     let event: String
     let payload: Payload
+}
+
+enum RawStdoutFrame: Decodable {
+    case response(id: UInt64)
+    case ready(DaemonReadyPayload)
+    case progress(JobProgressEvent)
+    case unknownEvent(String)
+    case empty
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case event
+        case payload
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        if let id = try container.decodeIfPresent(UInt64.self, forKey: .id) {
+            self = .response(id: id)
+            return
+        }
+        if let event = try container.decodeIfPresent(String.self, forKey: .event) {
+            switch event {
+            case "daemon.ready":
+                let payload = try container.decode(DaemonReadyPayload.self, forKey: .payload)
+                self = .ready(payload)
+            case "job.progress":
+                let payload = try container.decode(JobProgressEvent.self, forKey: .payload)
+                self = .progress(payload)
+            default:
+                self = .unknownEvent(event)
+            }
+            return
+        }
+        self = .empty
+    }
 }

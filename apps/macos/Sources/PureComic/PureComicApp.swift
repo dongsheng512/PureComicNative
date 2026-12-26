@@ -149,19 +149,20 @@ struct PureComicApp: App {
                 }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
 
-                Divider()
+                if coordinator.route == .library {
+                    Divider()
 
-                Button("搜索书库") {
-                    coordinator.route = .library
-                    coordinator.mainTab = .library
-                    coordinator.isSearchExpanded = true
-                }
-                .keyboardShortcut("f", modifiers: .command)
+                    Button("搜索书库") {
+                        coordinator.mainTab = .library
+                        coordinator.isSearchExpanded = true
+                    }
+                    .keyboardShortcut("f", modifiers: .command)
 
-                Button("刷新书库") {
-                    Task { await coordinator.libraryVM.loadLibrary() }
+                    Button("刷新书库") {
+                        Task { await coordinator.libraryVM.loadLibrary() }
+                    }
+                    .keyboardShortcut("r", modifiers: .command)
                 }
-                .keyboardShortcut("r", modifiers: .command)
             }
 
             CommandGroup(after: .toolbar) {

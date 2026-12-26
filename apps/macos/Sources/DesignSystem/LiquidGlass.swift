@@ -170,18 +170,29 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
 
     public func updateNSView(_ nsView: NSView, context: Context) {
         let coordinator = context.coordinator
-        let prevHidden = coordinator.hideTrafficLights
+        let hiddenChanged = coordinator.hideTrafficLights != hideTrafficLights
+        let barHeightChanged = coordinator.barHeight != barHeight
+        let windowChanged = nsView.window != nil && coordinator.window !== nsView.window
+        let needsAttach = coordinator.window == nil
+
         coordinator.barHeight = barHeight
         coordinator.hideTrafficLights = hideTrafficLights
         coordinator.onFullScreenChange = onFullScreenChange
+
+        guard hiddenChanged || barHeightChanged || windowChanged || needsAttach else {
+            return
+        }
+
         DispatchQueue.main.async { [weak nsView, weak coordinator] in
-            guard let coordinator else { return }
-            if let window = nsView?.window {
-                if coordinator.window !== window {
-                    coordinator.attach(to: window)
-                } else {
+            guard let coordinator, let window = nsView?.window else { return }
+            if coordinator.window !== window {
+                coordinator.attach(to: window)
+            } else {
+                if coordinator.lastAppliedBarHeight != coordinator.barHeight {
                     coordinator.applyTrafficLightLayout()
-                    coordinator.applyTrafficLightVisibility(animated: prevHidden != coordinator.hideTrafficLights)
+                }
+                if coordinator.lastAppliedHideTrafficLights != coordinator.hideTrafficLights {
+                    coordinator.applyTrafficLightVisibility(animated: true)
                 }
             }
         }
@@ -196,6 +207,8 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
         weak var window: NSWindow?
         var barHeight: CGFloat = 52
         var hideTrafficLights: Bool = false
+        var lastAppliedBarHeight: CGFloat?
+        var lastAppliedHideTrafficLights: Bool?
         var onFullScreenChange: ((Bool) -> Void)?
         private var isApplyingLayout = false
         private var nativeButtonPitch: CGFloat?
@@ -217,6 +230,8 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             buttonFrameObservation?.invalidate()
             buttonFrameObservation = nil
             nativeButtonPitch = nil
+            lastAppliedBarHeight = nil
+            lastAppliedHideTrafficLights = nil
             window = nil
         }
 
@@ -323,6 +338,7 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
 
             isApplyingLayout = true
             defer { isApplyingLayout = false }
+            lastAppliedBarHeight = barHeight
 
             let containerY: CGFloat = themeFrame.isFlipped ? 0 : (themeFrame.bounds.height - barHeight)
             let targetContainerFrame = NSRect(
@@ -364,6 +380,7 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
 
         func applyTrafficLightVisibility(animated: Bool) {
             guard let window, !window.styleMask.contains(.fullScreen) else { return }
+            lastAppliedHideTrafficLights = hideTrafficLights
             let targetAlpha: CGFloat = hideTrafficLights ? 0.0 : 1.0
             let buttons: [NSWindow.ButtonType] = [.closeButton, .miniaturizeButton, .zoomButton]
             if animated {

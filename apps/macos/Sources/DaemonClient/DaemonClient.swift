@@ -116,6 +116,8 @@ public actor DaemonClient {
     private let allowMock: Bool
     private let defaultRequestTimeout: TimeInterval?
     private let logger = Logger(subsystem: "app.comic.enhance.dev", category: "DaemonClient")
+    private let encoder = JSONEncoder()
+    private let decoder = JSONDecoder()
 
     private var process: Process?
     private var stdinHandle: FileHandle?
@@ -342,7 +344,7 @@ public actor DaemonClient {
         let effectiveTimeout = timeout ?? defaultRequestTimeout ?? Self.defaultTimeout(for: method)
 
         let envelope = RpcRequestEnvelope(id: id, method: method, params: params)
-        var payload = try JSONEncoder().encode(envelope)
+        var payload = try encoder.encode(envelope)
         payload.append(0x0A) // '\n'
 
         let responseData: Data = try await withTaskCancellationHandler {
@@ -372,7 +374,7 @@ public actor DaemonClient {
             }
         }
 
-        let decoded = try JSONDecoder().decode(RawResponseEnvelope<ResultType>.self, from: responseData)
+        let decoded = try decoder.decode(RawResponseEnvelope<ResultType>.self, from: responseData)
         if let err = decoded.error {
             throw DaemonClientError.rpc(err)
         }
@@ -507,38 +509,31 @@ public actor DaemonClient {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
 
-        guard let header = try? JSONDecoder().decode(RawFrameHeader.self, from: data) else {
+        guard let frame = try? decoder.decode(RawStdoutFrame.self, from: data) else {
             logger.warning("Ignoring unparseable daemon line: \(trimmed, privacy: .public)")
             return
         }
 
-        if let id = header.id {
+        switch frame {
+        case .response(let id):
             resolvePending(id: id, data: data)
-            return
-        }
-
-        if let eventName = header.event {
-            switch eventName {
-            case "daemon.ready":
-                if let env = try? JSONDecoder().decode(RawEventEnvelope<DaemonReadyPayload>.self, from: data) {
-                    negotiatedProtocolVersion = env.payload.protocolVersion
-                    if env.payload.protocolVersion != DaemonProtocol.supportedVersion {
-                        protocolMismatchError = .protocolVersionMismatch(
-                            expected: DaemonProtocol.supportedVersion,
-                            actual: env.payload.protocolVersion
-                        )
-                    } else {
-                        protocolMismatchError = nil
-                    }
-                    eventContinuation?.yield(.ready(env.payload))
-                }
-            case "job.progress":
-                if let env = try? JSONDecoder().decode(RawEventEnvelope<JobProgressEvent>.self, from: data) {
-                    eventContinuation?.yield(.progress(env.payload))
-                }
-            default:
-                logger.debug("Unhandled daemon event: \(eventName, privacy: .public)")
+        case .ready(let payload):
+            negotiatedProtocolVersion = payload.protocolVersion
+            if payload.protocolVersion != DaemonProtocol.supportedVersion {
+                protocolMismatchError = .protocolVersionMismatch(
+                    expected: DaemonProtocol.supportedVersion,
+                    actual: payload.protocolVersion
+                )
+            } else {
+                protocolMismatchError = nil
             }
+            eventContinuation?.yield(.ready(payload))
+        case .progress(let payload):
+            eventContinuation?.yield(.progress(payload))
+        case .unknownEvent(let eventName):
+            logger.debug("Unhandled daemon event: \(eventName, privacy: .public)")
+        case .empty:
+            break
         }
     }
 
