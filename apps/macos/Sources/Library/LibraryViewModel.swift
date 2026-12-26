@@ -81,15 +81,35 @@ public final class LibraryViewModel {
     public var onEnhanceBook: ((_ entry: LibraryEntry) -> Void)?
     public var onEnhanceBooks: (([LibraryEntry]) -> Void)?
 
-    public var entries: [LibraryEntry] = []
-    public var collections: [LibraryCollection] = []
+    public var entries: [LibraryEntry] = [] {
+        didSet {
+            shelfCacheDirty = true
+            filterCountsDirty = true
+        }
+    }
+    public var collections: [LibraryCollection] = [] {
+        didSet {
+            shelfCacheDirty = true
+            filterCountsDirty = true
+        }
+    }
 
-    public var searchQuery: String = ""
+    public var searchQuery: String = "" {
+        didSet {
+            shelfCacheDirty = true
+        }
+    }
     public var filter: LibraryFilter {
-        didSet { LibraryPrefsStore.saveFilter(filter) }
+        didSet {
+            LibraryPrefsStore.saveFilter(filter)
+            shelfCacheDirty = true
+        }
     }
     public var sort: LibrarySort {
-        didSet { LibraryPrefsStore.saveSort(sort) }
+        didSet {
+            LibraryPrefsStore.saveSort(sort)
+            shelfCacheDirty = true
+        }
     }
     public var viewMode: LibraryViewMode {
         didSet { LibraryPrefsStore.saveViewMode(viewMode) }
@@ -120,6 +140,12 @@ public final class LibraryViewModel {
 
     private var importDismissTask: Task<Void, Never>?
     private var importCancelled = false
+    @ObservationIgnored private var cachedShelfItems: [ShelfItem] = []
+    @ObservationIgnored private var shelfCacheDirty: Bool = true
+    @ObservationIgnored private var cachedFilterCounts: [LibraryFilter: Int] = [:]
+    @ObservationIgnored private var filterCountsDirty: Bool = true
+    @ObservationIgnored internal var shelfRecomputeCount: Int = 0
+    @ObservationIgnored internal var filterCountsRecomputeCount: Int = 0
 
     public init(client: DaemonClient) {
         self.client = client
@@ -130,23 +156,34 @@ public final class LibraryViewModel {
     }
 
     public var shelfItems: [ShelfItem] {
-        ShelfModel.buildShelf(
-            entries: entries,
-            collections: collections,
-            query: searchQuery,
-            filter: filter,
-            sort: sort
-        )
+        // Register Observation dependencies on all cache inputs.
+        let _ = (entries, collections, searchQuery, filter, sort)
+        if shelfCacheDirty {
+            cachedShelfItems = ShelfModel.buildShelf(
+                entries: entries,
+                collections: collections,
+                query: searchQuery,
+                filter: filter,
+                sort: sort
+            )
+            shelfCacheDirty = false
+            shelfRecomputeCount += 1
+        }
+        return cachedShelfItems
     }
 
     public func count(for targetFilter: LibraryFilter) -> Int {
-        ShelfModel.buildShelf(
-            entries: entries,
-            collections: collections,
-            query: "",
-            filter: targetFilter,
-            sort: sort
-        ).count
+        // Register Observation dependencies on count inputs.
+        let _ = (entries, collections)
+        if filterCountsDirty {
+            cachedFilterCounts = ShelfModel.computeFilterCounts(
+                entries: entries,
+                collections: collections
+            )
+            filterCountsDirty = false
+            filterCountsRecomputeCount += 1
+        }
+        return cachedFilterCounts[targetFilter] ?? 0
     }
 
     public var openedCollection: (collection: LibraryCollection, volumes: [LibraryEntry])? {

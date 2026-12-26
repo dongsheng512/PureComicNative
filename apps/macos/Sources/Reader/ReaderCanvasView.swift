@@ -118,6 +118,21 @@ public struct ReaderCanvasView: NSViewRepresentable {
 
     private func sync(_ view: ReaderCanvasNSView) {
         let prevZoom = view.zoomScale
+        let nextImageIds = images.map { img -> ObjectIdentifier in
+            if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                return ObjectIdentifier(cg)
+            }
+            return ObjectIdentifier(img)
+        }
+        let needsLayout = view.needsLayoutUpdate(
+            imageIds: nextImageIds,
+            direction: direction,
+            bgColor: bgColor,
+            displayStyle: displayStyle,
+            isDarkCanvas: isDarkCanvas,
+            isFullScreen: isFullScreen,
+            zoomScale: zoomScale
+        )
         view.images = images
         view.direction = direction
         view.bgColor = bgColor
@@ -131,11 +146,15 @@ public struct ReaderCanvasView: NSViewRepresentable {
         view.onViewportChange = onViewportChange
         view.onCompareOriginalChange = onCompareOriginalChange
         view.onWindowAvailable = onWindowAvailable
-        view.window?.backgroundColor = bgColor
+        if let window = view.window, window.backgroundColor != bgColor {
+            window.backgroundColor = bgColor
+        }
         if abs(prevZoom - zoomScale) > 0.01 {
             view.window?.invalidateCursorRects(for: view)
         }
-        view.layoutCanvasLayers()
+        if needsLayout {
+            view.layoutCanvasLayers()
+        }
     }
 }
 
@@ -170,9 +189,28 @@ public final class ReaderCanvasNSView: NSView {
     private var lastReportedMaxPx: CGFloat = 0
     private var lastBaseSpreadSize: CGSize = .zero
     private var lastDrawnSpreadSize: CGSize = .zero
-    nonisolated(unsafe) private var keyMonitor: Any?
+    private var lastSyncedImageIds: [ObjectIdentifier] = []
 
     internal var currentPanOffsetForTesting: CGPoint { panOffset }
+
+    internal func needsLayoutUpdate(
+        imageIds: [ObjectIdentifier],
+        direction: ReadDirection,
+        bgColor: NSColor,
+        displayStyle: ReaderDisplayStyle,
+        isDarkCanvas: Bool,
+        isFullScreen: Bool,
+        zoomScale: CGFloat
+    ) -> Bool {
+        if lastSyncedImageIds != imageIds { return true }
+        if self.direction != direction { return true }
+        if self.displayStyle != displayStyle { return true }
+        if self.isDarkCanvas != isDarkCanvas { return true }
+        if self.isFullScreen != isFullScreen { return true }
+        if abs(self.zoomScale - zoomScale) > 0.0001 { return true }
+        if self.bgColor != bgColor { return true }
+        return false
+    }
 
     internal func applyDoubleClickZoomAnchor(point: CGPoint, targetZoom: CGFloat) {
         pendingZoomAnchor = (point: point, targetZoom: targetZoom)
@@ -240,55 +278,16 @@ public final class ReaderCanvasNSView: NSView {
         spreadClipLayer.addSublayer(borderLayer)
     }
 
-    deinit {
-        if let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-        }
-    }
-
     public override var acceptsFirstResponder: Bool { true }
-
-    public override func viewWillMove(toWindow newWindow: NSWindow?) {
-        super.viewWillMove(toWindow: newWindow)
-        if newWindow == nil, let monitor = keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            keyMonitor = nil
-        }
-    }
 
     public override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
         onWindowAvailable?(window)
-        window?.backgroundColor = bgColor
-        reportViewportIfNeeded()
-        installKeyMonitorIfNeeded()
-        layoutCanvasLayers()
-    }
-
-    private func installKeyMonitorIfNeeded() {
-        guard window != nil, keyMonitor == nil else { return }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
-            let mods = event.modifierFlags.intersection([.command, .control, .option])
-            guard mods.isEmpty, event.charactersIgnoringModifiers?.lowercased() == "c" else {
-                return event
-            }
-            let isDown = event.type == .keyDown
-            let isRepeat = event.isARepeat
-            let handled = MainActor.assumeIsolated {
-                guard let self,
-                      self.window?.isKeyWindow == true,
-                      !ReaderKeyboardGuard.isTextInputActive(in: self.window) else { return false }
-                if isDown {
-                    if !isRepeat {
-                        self.onCompareOriginalChange?(true)
-                    }
-                } else {
-                    self.onCompareOriginalChange?(false)
-                }
-                return true
-            }
-            return handled ? nil : event
+        if let window, window.backgroundColor != bgColor {
+            window.backgroundColor = bgColor
         }
+        reportViewportIfNeeded()
+        layoutCanvasLayers()
     }
 
     public override func setFrameSize(_ newSize: NSSize) {
@@ -331,6 +330,12 @@ public final class ReaderCanvasNSView: NSView {
         let scale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
         layer?.backgroundColor = bgColor.cgColor
         layer?.contentsScale = scale
+        lastSyncedImageIds = images.map { img in
+            if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                return ObjectIdentifier(cg)
+            }
+            return ObjectIdentifier(img)
+        }
 
         guard !images.isEmpty, bounds.width > 0, bounds.height > 0 else {
             shadowLayer.isHidden = true

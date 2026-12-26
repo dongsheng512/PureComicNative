@@ -1,7 +1,7 @@
 import AppKit
 @testable import DaemonClient
 import Foundation
-import Reader
+@testable import Reader
 import Testing
 
 private actor FakeReaderDaemon: ReaderDaemonServing {
@@ -238,8 +238,83 @@ struct ReaderViewModelTests {
         #expect(vm.instantPreviewImages.isEmpty)
         #expect(vm.thumbnailImages.isEmpty)
         #expect(vm.lastValidPageImages.isEmpty)
-        #expect(await fake.unloadCount == 1)
         #expect(backCalled == true)
+
+        let unloaded = try await waitUntil {
+            await fake.unloadCount == 1
+        }
+        #expect(unloaded)
+    }
+
+    @Test("visibleEnhanceState distinguishes none, partial, and complete in double-page spread")
+    func doublePagePartialEnhanceState() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 6)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        await vm.open(entry: nil, sourcePath: "/tmp/fake-partial-\(UUID().uuidString).cbz", title: "Spread", jobId: nil)
+        vm.viewMode = .page
+        vm.spread = .double
+        vm.coverOffset = false
+        vm.pageIndex = 0
+        #expect(vm.visibleIndexes == [0, 1])
+
+        vm.aiEnhanceOn = true
+        let img = NSImage(size: NSSize(width: 10, height: 10))
+        vm.enhancedImages = [0: img]
+        #expect(vm.visibleEnhanceState == .partial(done: 1, total: 2))
+        #expect(vm.isShowingEnhanced == false)
+        #expect(vm.isShowingAnyEnhanced == true)
+
+        vm.enhancedImages[1] = img
+        #expect(vm.visibleEnhanceState == .complete)
+        #expect(vm.isShowingEnhanced == true)
+        #expect(vm.isShowingAnyEnhanced == true)
+
+        vm.enhancedImages.removeAll()
+        #expect(vm.visibleEnhanceState == .none)
+        #expect(vm.isShowingAnyEnhanced == false)
+    }
+
+    @Test("evictWebtoonDistantImages retains visible range plus margin 4 and caches pixel metrics")
+    func webtoonEvictionAndMetricsCaching() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 20)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        await vm.open(entry: nil, sourcePath: "/tmp/fake-wt-\(UUID().uuidString).cbz", title: "Webtoon", jobId: nil)
+        vm.setReadingMode(.webtoon)
+
+        let img = NSImage(size: NSSize(width: 10, height: 10))
+        for i in 0..<20 {
+            vm.originalImages[i] = img
+        }
+        vm.webtoonVisibleIndexes = [8, 9, 10]
+        vm.evictWebtoonDistantImages(margin: 4)
+
+        // Keeps 4...14, evicts 0...3 and 15...19
+        for i in 4...14 {
+            #expect(vm.originalImages[i] != nil, "Expected page \(i) to be retained")
+        }
+        #expect(vm.originalImages[3] == nil)
+        #expect(vm.originalImages[15] == nil)
+
+        // Verify metrics cache only recomputes when pixelSizes changes
+        let baseline = vm.webtoonMetricsRecomputeCount
+        _ = vm.estimatedWebtoonAspect
+        _ = vm.webtoonNaturalWidth
+        _ = vm.estimatedWebtoonAspect
+        #expect(vm.webtoonMetricsRecomputeCount == baseline)
+
+        vm.pixelSizes = [
+            0: CGSize(width: 800, height: 1600),
+            1: CGSize(width: 800, height: 1200),
+            2: CGSize(width: 800, height: 2000)
+        ]
+        #expect(vm.webtoonMetricsRecomputeCount == baseline + 1)
+        #expect(vm.webtoonNaturalWidth == 800)
+        #expect(vm.estimatedWebtoonAspect == 2.0)
+        _ = vm.estimatedWebtoonAspect
+        _ = vm.webtoonNaturalWidth
+        #expect(vm.webtoonMetricsRecomputeCount == baseline + 1)
     }
 
     @Test("ReaderBgId HUD foreground maintains >= 7:1 WCAG contrast on dark and light surfaces")

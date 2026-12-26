@@ -132,6 +132,41 @@ public enum ShelfModel {
         return items
     }
 
+    public static func computeFilterCounts(
+        entries: [LibraryEntry],
+        collections: [LibraryCollection],
+        progressOf: (LibraryEntry) -> UInt32 = { $0.lastReadPage }
+    ) -> [LibraryFilter: Int] {
+        let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        var grouped = Set<String>()
+        var counts: [LibraryFilter: Int] = [:]
+        for f in LibraryFilter.allCases {
+            counts[f] = 0
+        }
+
+        func record(status: BookStatus) {
+            counts[.all, default: 0] += 1
+            switch status {
+            case .missing: counts[.missing, default: 0] += 1
+            case .reading: counts[.reading, default: 0] += 1
+            case .unread: counts[.unread, default: 0] += 1
+            case .finished: counts[.finished, default: 0] += 1
+            }
+        }
+
+        for collection in collections {
+            let volumes = collection.entryIds.compactMap { byId[$0] }
+            for v in volumes { grouped.insert(v.id) }
+            record(status: collectionStatus(volumes: volumes, progressOf: progressOf))
+        }
+
+        for entry in entries where !grouped.contains(entry.id) {
+            record(status: bookStatus(entry: entry, page: progressOf(entry)))
+        }
+
+        return counts
+    }
+
     private static func collectionMatches(
         collection: LibraryCollection,
         volumes: [LibraryEntry],
@@ -189,9 +224,16 @@ public enum ShelfModel {
         entry.lastOpenedAt ?? entry.addedAt
     }
 
-    private static func progressRatio(
+    public static func entryProgressRatio(_ entry: LibraryEntry, page: UInt32? = nil) -> Double {
+        guard entry.pageCount > 0 else { return 0 }
+        let p = page ?? entry.lastReadPage
+        let displayed = p > 0 ? p + 1 : 0
+        return min(1.0, Double(displayed) / Double(entry.pageCount))
+    }
+
+    public static func progressRatio(
         _ item: ShelfItem,
-        progressOf: (LibraryEntry) -> UInt32
+        progressOf: (LibraryEntry) -> UInt32 = { $0.lastReadPage }
     ) -> Double {
         let list: [LibraryEntry] = switch item {
         case .book(let e): [e]
@@ -200,8 +242,7 @@ public enum ShelfModel {
         let live = list.filter { !$0.missing }
         guard !live.isEmpty else { return 0 }
         let sum = live.reduce(0.0) { acc, e in
-            guard e.pageCount > 0 else { return acc }
-            return acc + Double(progressOf(e)) / Double(e.pageCount)
+            acc + entryProgressRatio(e, page: progressOf(e))
         }
         return sum / Double(live.count)
     }

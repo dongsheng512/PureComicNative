@@ -316,9 +316,18 @@ public final class EnhanceViewModel {
         do {
             let res = try await client.previewPage(source: src, pageIndex: pageIdx, options: opts)
             guard previewGeneration == prevGen, sourceGeneration == srcGen, sourcePath == src else { return }
+            let beforeURL = res.beforeDataUrl
+            let afterURL = res.afterDataUrl
+            let decoded = await Task.detached(priority: .userInitiated) {
+                (
+                    before: EnhanceFormatters.decodeDataURLCGImage(beforeURL),
+                    after: EnhanceFormatters.decodeDataURLCGImage(afterURL)
+                )
+            }.value
+            guard previewGeneration == prevGen, sourceGeneration == srcGen, sourcePath == src else { return }
             previewResult = res
-            beforeImage = EnhanceFormatters.decodeDataURLImage(res.beforeDataUrl)
-            afterImage = EnhanceFormatters.decodeDataURLImage(res.afterDataUrl)
+            beforeImage = decoded.before.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
+            afterImage = decoded.after.map { NSImage(cgImage: $0, size: NSSize(width: $0.width, height: $0.height)) }
         } catch {
             guard previewGeneration == prevGen, sourceGeneration == srcGen, sourcePath == src else { return }
             errorMessage = error.localizedDescription

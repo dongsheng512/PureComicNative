@@ -2,7 +2,7 @@ import AppKit
 import DaemonClient
 import DesignSystem
 import Foundation
-import Library
+@testable import Library
 import Testing
 
 private func makeEntry(
@@ -199,8 +199,90 @@ struct ShelfModelTests {
 
         cache.store(cg, forKey: "k2")
         cache.store(cg, forKey: "k3")
+        cache.pruneIfNeeded()
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         #expect(files.count <= 2)
+    }
+
+    @Test("Unified entryProgressRatio matches ShelfModel.progressRatio and UI progress")
+    func unifiedProgressRatioFormula() {
+        let unread = makeEntry(id: "u", title: "Unread", pageCount: 10, lastReadPage: 0)
+        let mid = makeEntry(id: "m", title: "Mid", pageCount: 10, lastReadPage: 4)
+        let last = makeEntry(id: "l", title: "Last", pageCount: 10, lastReadPage: 9)
+        let empty = makeEntry(id: "z", title: "Empty", pageCount: 0, lastReadPage: 0)
+
+        #expect(ShelfModel.entryProgressRatio(unread) == 0.0)
+        #expect(abs(ShelfModel.entryProgressRatio(mid) - 0.5) < 0.0001)
+        #expect(ShelfModel.entryProgressRatio(last) == 1.0)
+        #expect(ShelfModel.entryProgressRatio(empty) == 0.0)
+
+        #expect(ShelfModel.progressRatio(.book(mid)) == ShelfModel.entryProgressRatio(mid))
+        let col = LibraryCollection(id: "c", title: "Col", entryIds: ["u", "m"], coverEntryId: nil)
+        #expect(abs(ShelfModel.progressRatio(.collection(col, volumes: [unread, mid])) - 0.25) < 0.0001)
+    }
+
+    @Test("ShelfModel.computeFilterCounts matches buildShelf across all filters")
+    func computeFilterCountsMatchesBuildShelf() {
+        let unread = makeEntry(id: "u", title: "Unread", pageCount: 10, lastReadPage: 0)
+        let reading = makeEntry(id: "r", title: "Reading", pageCount: 10, lastReadPage: 3)
+        let finished = makeEntry(id: "f", title: "Finished", pageCount: 10, lastReadPage: 9)
+        let missing = makeEntry(id: "m", title: "Missing", pageCount: 10, lastReadPage: 0, missing: true)
+        let col = LibraryCollection(id: "c1", title: "Series", entryIds: ["u", "f"], coverEntryId: nil)
+
+        let entries = [unread, reading, finished, missing]
+        let collections = [col]
+        let counts = ShelfModel.computeFilterCounts(entries: entries, collections: collections)
+
+        for target in LibraryFilter.allCases {
+            let expected = ShelfModel.buildShelf(
+                entries: entries,
+                collections: collections,
+                query: "",
+                filter: target,
+                sort: .title
+            ).count
+            #expect(counts[target] == expected, "Mismatch for filter \(target.rawValue)")
+        }
+    }
+
+    @MainActor
+    @Test("LibraryViewModel caches shelfItems and filter counts and invalidates on state change")
+    func libraryViewModelCachingAndInvalidation() {
+        let vm = LibraryViewModel(client: DaemonClient(allowMock: true))
+        let e1 = makeEntry(id: "e1", title: "Alpha", pageCount: 10, lastReadPage: 0)
+        let e2 = makeEntry(id: "e2", title: "Beta", pageCount: 10, lastReadPage: 5)
+        vm.entries = [e1, e2]
+        vm.collections = []
+        vm.searchQuery = ""
+        vm.filter = .all
+        vm.sort = .title
+
+        #expect(vm.shelfItems.count == 2)
+        let shelfAfterFirst = vm.shelfRecomputeCount
+        _ = vm.shelfItems
+        _ = vm.shelfItems
+        #expect(vm.shelfRecomputeCount == shelfAfterFirst)
+
+        #expect(vm.count(for: .all) == 2)
+        #expect(vm.count(for: .reading) == 1)
+        #expect(vm.count(for: .unread) == 1)
+        let countsAfterFirst = vm.filterCountsRecomputeCount
+        _ = vm.count(for: .finished)
+        #expect(vm.filterCountsRecomputeCount == countsAfterFirst)
+
+        // Changing searchQuery invalidates shelfItems but NOT filter counts
+        vm.searchQuery = "Beta"
+        #expect(vm.shelfItems.count == 1)
+        #expect(vm.shelfRecomputeCount == shelfAfterFirst + 1)
+        _ = vm.count(for: .all)
+        #expect(vm.filterCountsRecomputeCount == countsAfterFirst)
+
+        // Changing entries invalidates both
+        vm.entries = [e1]
+        #expect(vm.count(for: .all) == 1)
+        #expect(vm.filterCountsRecomputeCount == countsAfterFirst + 1)
+        #expect(vm.shelfItems.isEmpty)
+        #expect(vm.shelfRecomputeCount == shelfAfterFirst + 2)
     }
 
     @Test("L10n resolves zh-Hans and en strings from Bundle.module")

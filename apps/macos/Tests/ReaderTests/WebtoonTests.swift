@@ -41,6 +41,22 @@ struct WebtoonTests {
 
         let prefetch = WebtoonStripMath.expandStripPrefetch(indexes: [3, 4], pageCount: 10, extra: 2)
         #expect(prefetch == [1, 2, 3, 4, 5, 6])
+
+        let retention = WebtoonStripMath.retentionRange(
+            visibleIndexes: [6, 7],
+            fallbackCenter: 6,
+            pageCount: 20,
+            margin: 4
+        )
+        #expect(retention == 2...11)
+
+        let clamped = WebtoonStripMath.retentionRange(
+            visibleIndexes: [1],
+            fallbackCenter: 1,
+            pageCount: 4,
+            margin: 4
+        )
+        #expect(clamped == 0...3)
     }
 
     @Test("ReadingModeChoice transitions preserve spread on webtoon and align on exit")

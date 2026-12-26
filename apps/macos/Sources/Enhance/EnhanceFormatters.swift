@@ -1,6 +1,7 @@
 import AppKit
 import DaemonClient
 import Foundation
+import ImageIO
 
 public enum EnhanceFormatters {
     public static func formatBytes(_ bytes: UInt64) -> String {
@@ -78,10 +79,16 @@ public enum EnhanceFormatters {
         }
     }
 
-    public static func decodeDataURLImage(_ dataUrl: String) -> NSImage? {
+    public static func decodeDataURLCGImage(_ dataUrl: String) -> CGImage? {
         guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
         let base64Str = String(dataUrl[dataUrl.index(after: comma)...])
         guard let data = Data(base64Encoded: base64Str) else { return nil }
-        return NSImage(data: data)
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    public static func decodeDataURLImage(_ dataUrl: String) -> NSImage? {
+        guard let cg = decodeDataURLCGImage(dataUrl) else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 }

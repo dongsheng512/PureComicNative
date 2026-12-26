@@ -124,7 +124,7 @@ extension ReaderRootView {
                                     wakeChrome()
                                 } label: {
                                     Group {
-                                        if vm.aiEnhanceOn && vm.isEnhancing && !vm.isShowingEnhanced {
+                                        if vm.aiEnhanceOn && vm.isEnhancing && !vm.isShowingAnyEnhanced {
                                             ProgressView()
                                                 .controlSize(.mini)
                                         } else {

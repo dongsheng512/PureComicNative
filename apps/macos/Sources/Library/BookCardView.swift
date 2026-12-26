@@ -48,8 +48,7 @@ struct BookCardView: View {
     }
 
     private var progress: Double {
-        guard entry.pageCount > 0 else { return 0 }
-        return min(1.0, Double(entry.lastReadPage + (entry.lastReadPage > 0 ? 1 : 0)) / Double(entry.pageCount))
+        ShelfModel.entryProgressRatio(entry)
     }
 
     var body: some View {

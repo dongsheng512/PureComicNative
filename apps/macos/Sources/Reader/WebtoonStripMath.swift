@@ -56,4 +56,22 @@ public enum WebtoonStripMath {
         }
         return set.sorted()
     }
+
+    /// Inclusive retention range for webtoon image eviction:
+    /// keeps at least `margin` pages above the minimum visible index and below the maximum visible index.
+    public static func retentionRange(
+        visibleIndexes: [Int],
+        fallbackCenter: Int,
+        pageCount: Int,
+        margin: Int = 4
+    ) -> ClosedRange<Int>? {
+        guard pageCount > 0 else { return nil }
+        let safeMargin = max(0, margin)
+        let loAnchor = visibleIndexes.min() ?? fallbackCenter
+        let hiAnchor = visibleIndexes.max() ?? fallbackCenter
+        let lower = max(0, loAnchor - safeMargin)
+        let upper = min(pageCount - 1, hiAnchor + safeMargin)
+        guard lower <= upper else { return nil }
+        return lower...upper
+    }
 }

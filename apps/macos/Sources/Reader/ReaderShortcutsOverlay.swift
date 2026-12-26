@@ -77,6 +77,9 @@ extension ReaderRootView {
             Button("") {
                 if isEditingPage {
                     isEditingPage = false
+                    pageJumpFocused = false
+                } else if ReaderKeyboardGuard.isTextInputActive() {
+                    NSApp.keyWindow?.makeFirstResponder(nil)
                 } else if showShortcutsSheet {
                     showShortcutsSheet = false
                 } else if showThumbnails {
