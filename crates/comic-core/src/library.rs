@@ -9,9 +9,50 @@ use crate::job::SourceKind;
 use crate::reader::{source_cache_key, title_from_source};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+type CoverFailBackoffMap = HashMap<String, (Option<SystemTime>, Instant)>;
+
+const COVER_FAIL_BACKOFF_DURATION: Duration = Duration::from_secs(300);
+static COVER_FAIL_BACKOFF: LazyLock<Mutex<CoverFailBackoffMap>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+
+fn source_mtime(path: &str) -> Option<SystemTime> {
+    std::fs::metadata(path).ok().and_then(|m| m.modified().ok())
+}
+
+fn should_skip_cover_retry(path: &str) -> bool {
+    let cur_mtime = source_mtime(path);
+    let Ok(mut map) = COVER_FAIL_BACKOFF.lock() else {
+        return false;
+    };
+    let Some(&(recorded_mtime, failed_at)) = map.get(path) else {
+        return false;
+    };
+    if recorded_mtime != cur_mtime || failed_at.elapsed() >= COVER_FAIL_BACKOFF_DURATION {
+        map.remove(path);
+        return false;
+    }
+    true
+}
+
+fn record_cover_failure(path: &str) {
+    let cur_mtime = source_mtime(path);
+    if let Ok(mut map) = COVER_FAIL_BACKOFF.lock() {
+        map.insert(path.to_string(), (cur_mtime, Instant::now()));
+    }
+}
+
+fn clear_cover_failure(path: &str) {
+    if let Ok(mut map) = COVER_FAIL_BACKOFF.lock() {
+        map.remove(path);
+    }
+}
 
 const LIBRARY_VERSION: u32 = 1;
 /// Longest side of cached cover JPEG. Sized for retina grids (~2× display width).
@@ -198,14 +239,27 @@ pub fn compute_library_refresh(
                 let path = Path::new(&p);
                 if cover_looks_real(path) {
                     remember_cover_stat(&mut e, path);
+                    clear_cover_failure(&e.path);
                     changed = true;
-                } else if let Ok(c) = ensure_cover(&e, cover_dir, cfg) {
-                    set_cover_path(&mut e, c);
-                    changed = true;
+                } else if !should_skip_cover_retry(&e.path) {
+                    match ensure_cover(&e, cover_dir, cfg) {
+                        Ok(c) => {
+                            set_cover_path(&mut e, c);
+                            clear_cover_failure(&e.path);
+                            changed = true;
+                        }
+                        Err(_) => record_cover_failure(&e.path),
+                    }
                 }
-            } else if let Ok(c) = ensure_cover(&e, cover_dir, cfg) {
-                set_cover_path(&mut e, c);
-                changed = true;
+            } else if !should_skip_cover_retry(&e.path) {
+                match ensure_cover(&e, cover_dir, cfg) {
+                    Ok(c) => {
+                        set_cover_path(&mut e, c);
+                        clear_cover_failure(&e.path);
+                        changed = true;
+                    }
+                    Err(_) => record_cover_failure(&e.path),
+                }
             }
         }
 
@@ -1368,11 +1422,29 @@ pub fn is_comic_archive(path: &Path) -> bool {
 }
 
 fn looks_like_enhance_output(name: &str) -> bool {
-    let lower = name.to_ascii_lowercase();
-    lower.contains("_x1.")
-        || lower.contains("_x2.")
-        || lower.contains("_x3.")
-        || lower.contains("_x4.")
+    let stem = Path::new(name)
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or(name);
+    let lower = stem.to_ascii_lowercase();
+    let trimmed = if let Some(idx) = lower.rfind(" (") {
+        if lower.ends_with(')') {
+            let digits = &lower[idx + 2..lower.len() - 1];
+            if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+                &lower[..idx]
+            } else {
+                lower.as_str()
+            }
+        } else {
+            lower.as_str()
+        }
+    } else {
+        lower.as_str()
+    };
+    matches!(
+        trimmed.len().checked_sub(3).map(|i| &trimmed[i..]),
+        Some("_x1" | "_x2" | "_x3" | "_x4")
+    )
 }
 
 fn dir_has_images(dir: &Path) -> bool {
@@ -2126,5 +2198,41 @@ mod tests {
             std::fs::read_to_string(cfg.library_path()).unwrap(),
             "{ bad primary"
         );
+    }
+
+    #[test]
+    fn looks_like_enhance_output_checks_stem_suffix_only() {
+        assert!(looks_like_enhance_output("one_x2.cbz"));
+        assert!(looks_like_enhance_output("book_x4 (2).cbz"));
+        assert!(looks_like_enhance_output("book_x3"));
+        assert!(looks_like_enhance_output("TITLE_X1.ZIP"));
+        assert!(!looks_like_enhance_output("vol_x2_raw.cbz"));
+        assert!(!looks_like_enhance_output("series_x2_special.zip"));
+        assert!(!looks_like_enhance_output("one_x5.cbz"));
+        assert!(!looks_like_enhance_output("normal.cbz"));
+    }
+
+    #[test]
+    fn cover_failure_backoff_skips_and_resets_on_mtime_change() {
+        let tmp = tempfile::tempdir().unwrap();
+        let src = tmp.path().join("broken.cbz");
+        std::fs::write(&src, b"not-a-zip").unwrap();
+        let path_str = src.to_string_lossy().into_owned();
+
+        clear_cover_failure(&path_str);
+        assert!(!should_skip_cover_retry(&path_str));
+
+        record_cover_failure(&path_str);
+        assert!(should_skip_cover_retry(&path_str));
+
+        // 模拟源文件更新（mtime 变化）后应立即允许重试
+        if let Ok(mut map) = COVER_FAIL_BACKOFF.lock() {
+            if let Some(entry) = map.get_mut(&path_str) {
+                entry.0 = Some(SystemTime::UNIX_EPOCH);
+            }
+        }
+        assert!(!should_skip_cover_retry(&path_str));
+
+        clear_cover_failure(&path_str);
     }
 }

@@ -6,13 +6,19 @@
 static int g_ane_wedged = 0;
 
 static NSString *comic_coreml_cache_dir(void) {
-    NSArray<NSString *> *roots =
-        NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
-    NSString *root = roots.firstObject;
-    if (root.length == 0) {
-        root = NSTemporaryDirectory();
+    const char *envDir = getenv("PURECOMIC_COREML_CACHE_DIR");
+    NSString *dir = nil;
+    if (envDir && envDir[0] != '\0') {
+        dir = [NSString stringWithUTF8String:envDir];
+    } else {
+        NSArray<NSString *> *roots =
+            NSSearchPathForDirectoriesInDomains(NSCachesDirectory, NSUserDomainMask, YES);
+        NSString *root = roots.firstObject;
+        if (root.length == 0) {
+            root = NSTemporaryDirectory();
+        }
+        dir = [root stringByAppendingPathComponent:@"app.comic.enhance/coreml"];
     }
-    NSString *dir = [root stringByAppendingPathComponent:@"app.comic.enhance/coreml"];
     NSError *err = nil;
     if (![[NSFileManager defaultManager] createDirectoryAtPath:dir
                                    withIntermediateDirectories:YES
@@ -80,13 +86,25 @@ MLModel *comic_coreml_load_model(NSURL *compiled, MLModelConfiguration *cfg, NSE
 
     __block MLModel *aneModel = nil;
     __block NSError *aneErr = nil;
+    __block int timedOut = 0;
     dispatch_semaphore_t sem = dispatch_semaphore_create(0);
     MLModelConfiguration *aneCfg = [cfg copy];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        BOOL lateDrop = NO;
         @autoreleasepool {
             NSError *localErr = nil;
-            aneModel = [MLModel modelWithContentsOfURL:compiled configuration:aneCfg error:&localErr];
-            aneErr = localErr;
+            MLModel *loaded = [MLModel modelWithContentsOfURL:compiled configuration:aneCfg error:&localErr];
+            if (__atomic_load_n(&timedOut, __ATOMIC_ACQUIRE) != 0) {
+                loaded = nil;
+                localErr = nil;
+                lateDrop = YES;
+            } else {
+                aneModel = loaded;
+                aneErr = localErr;
+            }
+        }
+        if (lateDrop) {
+            comic_coreml_reclaim_memory();
         }
         dispatch_semaphore_signal(sem);
     });
@@ -99,6 +117,7 @@ MLModel *comic_coreml_load_model(NSURL *compiled, MLModelConfiguration *cfg, NSE
         return aneModel;
     }
 
+    __atomic_store_n(&timedOut, 1, __ATOMIC_RELEASE);
     NSLog(@"PureComic: Core ML ANE load timed out (>12s); falling back to Metal GPU (%@)", compiled.lastPathComponent);
     __atomic_store_n(&g_ane_wedged, 1, __ATOMIC_RELEASE);
     MLModelConfiguration *gpuCfg = [cfg copy];

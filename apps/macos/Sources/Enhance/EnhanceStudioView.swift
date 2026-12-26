@@ -432,13 +432,6 @@ public struct EnhanceStudioView: View {
                 }
             }
 
-            if let err = vm.errorMessage {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(.red)
-                    .lineLimit(2)
-            }
-
             Button {
                 Task { await vm.submitJob() }
             } label: {

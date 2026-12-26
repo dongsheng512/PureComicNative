@@ -509,8 +509,11 @@ public actor DaemonClient {
         let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, let data = trimmed.data(using: .utf8) else { return }
 
-        guard let frame = try? decoder.decode(RawStdoutFrame.self, from: data) else {
-            logger.warning("Ignoring unparseable daemon line: \(trimmed, privacy: .public)")
+        let frame: RawStdoutFrame
+        do {
+            frame = try decoder.decode(RawStdoutFrame.self, from: data)
+        } catch {
+            logger.warning("Ignoring unparseable daemon line (\(error.localizedDescription, privacy: .public)): \(trimmed, privacy: .public)")
             return
         }
 

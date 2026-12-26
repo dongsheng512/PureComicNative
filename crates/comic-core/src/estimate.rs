@@ -277,10 +277,12 @@ fn model_bytes(
         .clamp(JPEG_BPP_MIN, JPEG_BPP_MAX);
     let png_bpp = PNG_BPP.max(jpeg_bpp);
 
-    // 引擎中间页：Real-CUGAN 在 JPEG 导出时直出 JPEG（导出可原样拷贝），
-    // 其余引擎被 pipeline.rs 强制写成 PNG。规则与 pipeline.rs 保持一致。
-    let intermediate_png = !(matches!(params.engine, EngineKind::RealCuganCoreMl)
-        && matches!(params.image_format, ImageFormat::Jpeg));
+    // 引擎中间页：所有进程内 Core ML 引擎在 JPEG 导出时均可直出 JPEG（导出可原样拷贝），
+    // 与 pipeline.rs 规则保持一致。
+    let same_is_jpeg = matches!(sample.first_ext, Some("jpg" | "jpeg"));
+    let target_is_jpeg = matches!(params.image_format, ImageFormat::Jpeg)
+        || (matches!(params.image_format, ImageFormat::Same) && same_is_jpeg);
+    let intermediate_png = !(params.engine.is_in_process_coreml() && target_is_jpeg);
 
     let jpeg_bytes = pages_f * out_px * jpeg_bpp;
     let intermediates = pages_f * out_px * if intermediate_png { png_bpp } else { jpeg_bpp };
@@ -595,6 +597,25 @@ mod tests {
             &s,
             EstimateParams {
                 engine: EngineKind::Waifu2xCoreMl,
+                image_format: ImageFormat::Webp,
+                scale: 2,
+                ..Default::default()
+            },
+            100,
+            &cfg,
+        );
+        // WebP 导出仍走 PNG 中间页，工作盘占用应显著高于 JPEG 直出中间页
+        assert!(
+            png.work > jpeg.work * 2,
+            "png work {} should dwarf jpeg work {}",
+            png.work,
+            jpeg.work
+        );
+        // Waifu2xCoreMl 与 RealCuganCoreMl 在 JPEG 导出时均可直出 JPEG 中间页
+        let w2x_jpeg = model_bytes(
+            &s,
+            EstimateParams {
+                engine: EngineKind::Waifu2xCoreMl,
                 image_format: ImageFormat::Jpeg,
                 scale: 2,
                 ..Default::default()
@@ -602,15 +623,8 @@ mod tests {
             100,
             &cfg,
         );
-        // waifu2x 走 PNG 中间页，工作盘占用应显著更高
-        assert!(
-            png.work > jpeg.work * 2,
-            "png work {} should dwarf jpeg work {}",
-            png.work,
-            jpeg.work
-        );
-        // 但两者导出物都是 JPEG，体积应一致
-        assert_eq!(png.output, jpeg.output);
+        assert_eq!(w2x_jpeg.work, jpeg.work);
+        assert_eq!(w2x_jpeg.output, jpeg.output);
     }
 
     #[test]
@@ -759,6 +773,52 @@ mod tests {
                     assert!(!paths_on_same_volume(&sub_a, dev_dir));
                 }
             }
+        }
+    }
+
+    #[test]
+    fn all_coreml_engines_use_jpeg_intermediates_for_jpeg_target() {
+        let cfg = AppConfig::default();
+        let sample_jpg = SourceSample {
+            avg_w: 1000,
+            avg_h: 1500,
+            source_bytes: 20 * 1024 * 1024,
+            first_ext: Some("jpg"),
+        };
+        for engine in [
+            EngineKind::RealCuganCoreMl,
+            EngineKind::RealEsrganCoreMl,
+            EngineKind::AnimeVideoCoreMl,
+            EngineKind::Waifu2xCoreMl,
+        ] {
+            let jpeg_params = EstimateParams {
+                scale: 2,
+                engine,
+                image_format: ImageFormat::Jpeg,
+                jpeg_quality: 90,
+                output_max_side: None,
+            };
+            let png_params = EstimateParams {
+                image_format: ImageFormat::Png,
+                ..jpeg_params
+            };
+            let same_params = EstimateParams {
+                image_format: ImageFormat::Same,
+                ..jpeg_params
+            };
+            let b_jpeg = model_bytes(&sample_jpg, jpeg_params, 100, &cfg);
+            let b_same = model_bytes(&sample_jpg, same_params, 100, &cfg);
+            let b_png = model_bytes(&sample_jpg, png_params, 100, &cfg);
+            assert_eq!(
+                b_jpeg.work, b_same.work,
+                "Same+.jpg should match Jpeg for {engine:?}"
+            );
+            assert!(
+                b_jpeg.work < b_png.work,
+                "JPEG intermediate should be smaller than PNG for {engine:?}: {} vs {}",
+                b_jpeg.work,
+                b_png.work
+            );
         }
     }
 }

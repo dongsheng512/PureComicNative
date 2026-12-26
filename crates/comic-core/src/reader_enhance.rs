@@ -366,12 +366,44 @@ fn schedule_evict_cache(cfg: &AppConfig) {
     }
 }
 
+const STALE_TEMP_MAX_AGE: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn prune_stale_temp_dirs(root: &Path, max_age: std::time::Duration) {
+    let now = SystemTime::now();
+    for leaf in [".batch", ".scratch"] {
+        let dir = root.join(leaf);
+        let Ok(rd) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for ent in rd.flatten() {
+            let p = ent.path();
+            let Ok(meta) = std::fs::symlink_metadata(&p) else {
+                continue;
+            };
+            let Ok(modified) = meta.modified() else {
+                continue;
+            };
+            let Ok(age) = now.duration_since(modified) else {
+                continue;
+            };
+            if age >= max_age {
+                if meta.file_type().is_dir() {
+                    let _ = std::fs::remove_dir_all(&p);
+                } else {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+}
+
 /// Evict oldest cache files until under the given caps.
 pub fn evict_cache(cfg: &AppConfig, max_bytes: u64, max_files: usize) -> AppResult<()> {
     let root = cfg.reader_enhance_dir();
     if !root.is_dir() {
         return Ok(());
     }
+    prune_stale_temp_dirs(&root, STALE_TEMP_MAX_AGE);
     let mut files = collect_cache_files(&root);
     let mut total: u64 = files.iter().map(|f| f.2).sum();
     if files.len() <= max_files && total <= max_bytes {
@@ -1212,5 +1244,34 @@ mod tests {
             cache_file_with_key(&cfg, &key, 42, "sig"),
             cache_file(&cfg, &src, 42, "sig")
         );
+    }
+
+    #[test]
+    fn prune_stale_temp_dirs_removes_only_expired_entries() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = AppConfig {
+            work_root: tmp.path().join("work"),
+            ..Default::default()
+        };
+        let root = cfg.reader_enhance_dir();
+        let batch_old = root.join(".batch").join("old-job");
+        let scratch_old = root.join(".scratch").join("old-file.png");
+        let fresh_dir = root.join(".batch").join("active-job");
+        std::fs::create_dir_all(&batch_old).unwrap();
+        std::fs::write(batch_old.join("item.png"), b"stale").unwrap();
+        std::fs::create_dir_all(scratch_old.parent().unwrap()).unwrap();
+        std::fs::write(&scratch_old, b"stale").unwrap();
+        std::fs::create_dir_all(&fresh_dir).unwrap();
+        std::fs::write(fresh_dir.join("live.png"), b"fresh").unwrap();
+
+        std::thread::sleep(std::time::Duration::from_millis(40));
+        // 先只把 max_age 设为 25ms，再新建活跃目录做对比
+        let fresh2 = root.join(".scratch").join("fresh-now.png");
+        std::fs::write(&fresh2, b"now").unwrap();
+        prune_stale_temp_dirs(&root, std::time::Duration::from_millis(25));
+
+        assert!(!batch_old.exists());
+        assert!(!scratch_old.exists());
+        assert!(fresh2.exists());
     }
 }
