@@ -4,7 +4,7 @@ use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::pipeline::GpuLock;
 use crate::preview::{options_from_dto, EnhanceOptionsDto};
-use crate::reader::{source_cache_key, ReaderPageFile};
+use crate::reader::{source_cache_key_cached, ReaderPageFile};
 use comic_engines::{EnhanceBatchRequest, UpscaleEngine};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -278,7 +278,7 @@ pub fn cache_file_with_key(
 }
 
 pub fn cache_file(cfg: &AppConfig, source: &Path, page_index: u32, sig: &str) -> PathBuf {
-    cache_file_with_key(cfg, &source_cache_key(source), page_index, sig)
+    cache_file_with_key(cfg, &source_cache_key_cached(source), page_index, sig)
 }
 
 fn touch_mtime(path: &Path) {
@@ -343,6 +343,26 @@ fn prune_empty_dirs(root: &Path) {
         {
             let _ = std::fs::remove_dir(&p);
         }
+    }
+}
+
+fn schedule_evict_cache(cfg: &AppConfig) {
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    if BUSY
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_err()
+    {
+        return;
+    }
+    let cfg = cfg.clone();
+    let spawn = std::thread::Builder::new()
+        .name("reader-enhance-evict".into())
+        .spawn(move || {
+            let _ = evict_cache(&cfg, MAX_CACHE_BYTES, MAX_CACHE_FILES);
+            BUSY.store(false, Ordering::SeqCst);
+        });
+    if spawn.is_err() {
+        BUSY.store(false, Ordering::SeqCst);
     }
 }
 
@@ -427,7 +447,7 @@ pub fn lookup_pages(
     cfg: &AppConfig,
 ) -> AppResult<Vec<ReaderPageFile>> {
     let sig = cache_signature(options.as_ref())?;
-    let source_key = source_cache_key(source);
+    let source_key = source_cache_key_cached(source);
     let mut out = Vec::new();
     let names = crate::reader::listed_pages_with_known_key(source, &source_key, cfg)
         .map(|(_, _, n)| n)
@@ -814,10 +834,7 @@ async fn enhance_one_page(
         let _ = std::fs::remove_file(dest);
         return Err(AppError::internal("增强结果无效"));
     }
-    let cfg_evict = cfg.clone();
-    tokio::task::spawn_blocking(move || evict_cache(&cfg_evict, MAX_CACHE_BYTES, MAX_CACHE_FILES))
-        .await
-        .map_err(|e| AppError::internal(format!("evict join: {e}")))??;
+    schedule_evict_cache(cfg);
     Ok(())
 }
 
@@ -831,7 +848,7 @@ pub async fn enhance_pages(
     cfg: &AppConfig,
     cancel: CancellationToken,
 ) -> AppResult<Vec<ReaderPageFile>> {
-    let key = source_cache_key(source);
+    let key = source_cache_key_cached(source);
     let _inflight = enter_enhance(&key).await;
     if page_indexes.is_empty() {
         return Err(AppError::invalid("需要至少一页"));
@@ -999,10 +1016,7 @@ pub async fn enhance_pages(
         }
     }
     let _ = std::fs::remove_dir_all(&batch_root);
-    let cfg_evict = cfg.clone();
-    tokio::task::spawn_blocking(move || evict_cache(&cfg_evict, MAX_CACHE_BYTES, MAX_CACHE_FILES))
-        .await
-        .map_err(|e| AppError::internal(format!("evict join: {e}")))??;
+    schedule_evict_cache(cfg);
 
     if out.is_empty() {
         return Err(last_err.unwrap_or_else(|| AppError::internal("增强输出未生成")));
@@ -1193,7 +1207,7 @@ mod tests {
             work_root: tmp.path().join("work"),
             ..Default::default()
         };
-        let key = source_cache_key(&src);
+        let key = crate::reader::source_cache_key(&src);
         assert_eq!(
             cache_file_with_key(&cfg, &key, 42, "sig"),
             cache_file(&cfg, &src, 42, "sig")

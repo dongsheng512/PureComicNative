@@ -666,6 +666,17 @@ impl Scheduler {
             jobs.get(job_id).map(|l| l.manifest.clone())
         };
         if let Some(manifest) = live {
+            let status_opt = {
+                let m = manifest.read().await;
+                if crate::job::needs_heal_if_output_ready(&m) {
+                    None
+                } else {
+                    Some(m.to_status())
+                }
+            };
+            if let Some(status) = status_opt {
+                return Ok(status);
+            }
             let mut m = manifest.write().await;
             if crate::job::heal_if_output_ready(&mut m) {
                 let _ = m.save();
@@ -689,11 +700,23 @@ impl Scheduler {
         };
         let mut out = Vec::new();
         for manifest in lives {
-            let mut m = manifest.write().await;
-            if crate::job::heal_if_output_ready(&mut m) {
-                let _ = m.save();
+            let status_opt = {
+                let m = manifest.read().await;
+                if crate::job::needs_heal_if_output_ready(&m) {
+                    None
+                } else {
+                    Some(m.to_status())
+                }
+            };
+            if let Some(status) = status_opt {
+                out.push(status);
+            } else {
+                let mut m = manifest.write().await;
+                if crate::job::heal_if_output_ready(&mut m) {
+                    let _ = m.save();
+                }
+                out.push(m.to_status());
             }
-            out.push(m.to_status());
         }
         let jobs_dir = self.cfg.jobs_dir();
         let cache = self.disk_status_cache.clone();
@@ -1038,6 +1061,16 @@ impl Scheduler {
     async fn live_job_for_source(&self, source: &std::path::Path) -> Option<String> {
         let want = source_key(source);
         self.live_active_id_for_source(&want).await
+    }
+
+    pub(super) async fn live_id_for_source(&self, want: &str) -> Option<String> {
+        let map = self.jobs.read().await;
+        for (id, live) in map.iter() {
+            if source_key(&live.source) == want {
+                return Some(id.clone());
+            }
+        }
+        None
     }
 
     pub(super) async fn live_active_id_for_source(&self, want: &str) -> Option<String> {

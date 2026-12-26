@@ -30,13 +30,42 @@ fn require_bsdtar() -> AppResult<PathBuf> {
     find_bsdtar().ok_or_else(|| AppError::unsupported("未找到 bsdtar，无法读取 7Z / CB7 压缩包"))
 }
 
-fn parse_tvf_listing(cfg: &AppConfig, stdout: &str) -> AppResult<()> {
+fn parse_tvf_entry_name(line: &str) -> Option<&str> {
+    let bytes = line.as_bytes();
+    let mut i = 0;
+    for _ in 0..8 {
+        while i < bytes.len() && bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+        if i >= bytes.len() {
+            return None;
+        }
+        while i < bytes.len() && !bytes[i].is_ascii_whitespace() {
+            i += 1;
+        }
+    }
+    // bsdtar separates the time/year column from the literal entry name with a single space.
+    if i < bytes.len() && bytes[i] == b' ' {
+        i += 1;
+    } else {
+        return None;
+    }
+    let name = &line[i..];
+    if name.is_empty() {
+        None
+    } else {
+        Some(name)
+    }
+}
+
+fn parse_tvf_entries(cfg: &AppConfig, stdout: &str) -> AppResult<Vec<String>> {
     let mut entry_count = 0u32;
     let mut total_bytes = 0u64;
+    let mut files = Vec::new();
 
     for raw_line in stdout.lines() {
-        let line = raw_line.trim_end_matches('\r').trim();
-        if line.is_empty() {
+        let line = raw_line.trim_end_matches('\r');
+        if line.trim().is_empty() {
             continue;
         }
         entry_count += 1;
@@ -74,6 +103,15 @@ fn parse_tvf_listing(cfg: &AppConfig, stdout: &str) -> AppResult<()> {
                         }
                     }
                 }
+                if let Some(name) = parse_tvf_entry_name(line) {
+                    if !name.ends_with('/') {
+                        files.push(name.to_string());
+                    }
+                } else {
+                    return Err(AppError::unsupported(format!(
+                        "无法解析 7Z/CB7 条目名称: {line}"
+                    )));
+                }
             }
             'd' => {}
             'l' | 'h' => {
@@ -88,24 +126,23 @@ fn parse_tvf_listing(cfg: &AppConfig, stdout: &str) -> AppResult<()> {
             }
         }
     }
-    Ok(())
+    Ok(files)
 }
 
-/// Inspect `bsdtar -tvf` listing before any extraction: reject symlinks/hardlinks/special
-/// device entries and enforce archive entry count, per-file byte limit, and total byte limit.
-pub fn validate_7z_entries(cfg: &AppConfig, archive: &Path) -> AppResult<()> {
-    validate_7z_entries_with_cancel(cfg, archive, None)
+#[cfg(test)]
+fn parse_tvf_listing(cfg: &AppConfig, stdout: &str) -> AppResult<()> {
+    parse_tvf_entries(cfg, stdout).map(|_| ())
 }
 
-/// Inspect `bsdtar -tvf` listing with bounded stdout, timeout, and optional cancellation.
-pub fn validate_7z_entries_with_cancel(
+fn scan_7z_entries(
     cfg: &AppConfig,
     archive: &Path,
     cancel: Option<&AtomicBool>,
-) -> AppResult<()> {
+) -> AppResult<Vec<String>> {
     let bin = require_bsdtar()?;
     let mut cmd = Command::new(&bin);
-    cmd.arg("-tvf").arg(archive);
+    // Keep UTF-8 filenames intact while normalizing month/day/time columns.
+    cmd.env("LC_TIME", "C").arg("-tvf").arg(archive);
     let out = run_command_with_output_limit(
         cmd,
         MAX_LISTING_STDOUT_BYTES,
@@ -121,49 +158,39 @@ pub fn validate_7z_entries_with_cancel(
         )));
     }
     let stdout = String::from_utf8_lossy(&out.stdout);
-    parse_tvf_listing(cfg, &stdout)
+    parse_tvf_entries(cfg, &stdout)
+}
+
+/// Inspect `bsdtar -tvf` listing before any extraction: reject symlinks/hardlinks/special
+/// device entries and enforce archive entry count, per-file byte limit, and total byte limit.
+pub fn validate_7z_entries(cfg: &AppConfig, archive: &Path) -> AppResult<()> {
+    validate_7z_entries_with_cancel(cfg, archive, None)
+}
+
+/// Inspect `bsdtar -tvf` listing with bounded stdout, timeout, and optional cancellation.
+pub fn validate_7z_entries_with_cancel(
+    cfg: &AppConfig,
+    archive: &Path,
+    cancel: Option<&AtomicBool>,
+) -> AppResult<()> {
+    scan_7z_entries(cfg, archive, cancel).map(|_| ())
 }
 
 pub fn list_7z_images(
     cfg: &AppConfig,
     archive: &Path,
 ) -> AppResult<(Vec<String>, bool, Vec<String>)> {
-    validate_7z_entries(cfg, archive)?;
-    let bin = require_bsdtar()?;
-    let mut cmd = Command::new(&bin);
-    cmd.arg("-tf").arg(archive);
-    let out = run_command_with_output_limit(
-        cmd,
-        MAX_LISTING_STDOUT_BYTES,
-        LISTING_TIMEOUT,
-        None,
-        "bsdtar -tf",
-    )?;
-    if !out.status.success() {
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(AppError::unsupported(format!(
-            "无法读取 7Z/CB7 压缩包: {}",
-            stderr.trim()
-        )));
-    }
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let entries = scan_7z_entries(cfg, archive, None)?;
     let mut pages = Vec::new();
     let mut has_comic_info = false;
-    for (idx, raw_line) in stdout.lines().enumerate() {
-        if idx as u32 >= cfg.max_archive_entries {
-            return Err(AppError::new(
-                crate::error::ErrorCode::UnsupportedFormat,
-                format!("7Z/CB7 压缩包条目数超过上限 ({})", cfg.max_archive_entries),
-            ));
-        }
-        let line = raw_line.trim_end_matches('\r');
+    for line in entries {
         if line.is_empty() || line.ends_with('/') {
             continue;
         }
-        if crate::archive::is_ignored_archive_entry(line) {
+        if crate::archive::is_ignored_archive_entry(&line) {
             continue;
         }
-        let safe = sanitize_entry_path(line)?;
+        let safe = sanitize_entry_path(&line)?;
         let norm = safe.to_string_lossy().replace('\\', "/");
         if Path::new(&norm)
             .file_name()
@@ -173,7 +200,7 @@ pub fn list_7z_images(
             has_comic_info = true;
         }
         if is_image_path(Path::new(&norm)) {
-            pages.push(line.to_string());
+            pages.push(line);
         }
     }
     if pages.is_empty() {
@@ -223,32 +250,12 @@ pub fn extract_7z_all(
     dest_dir: &Path,
     cancel: Option<&AtomicBool>,
 ) -> AppResult<u64> {
-    validate_7z_entries_with_cancel(cfg, archive, cancel)?;
-    let bin = require_bsdtar()?;
-    let mut list_cmd = Command::new(&bin);
-    list_cmd.arg("-tf").arg(archive);
-    let list_out = run_command_with_output_limit(
-        list_cmd,
-        MAX_LISTING_STDOUT_BYTES,
-        LISTING_TIMEOUT,
-        cancel,
-        "bsdtar -tf",
-    )?;
-    if !list_out.status.success() {
-        let stderr = String::from_utf8_lossy(&list_out.stderr);
-        return Err(AppError::unsupported(format!(
-            "无法读取 7Z/CB7 压缩包: {}",
-            stderr.trim()
-        )));
-    }
-    for raw_line in String::from_utf8_lossy(&list_out.stdout).lines() {
-        let line = raw_line.trim_end_matches('\r');
-        if line.is_empty() || line.ends_with('/') {
-            continue;
-        }
+    let entries = scan_7z_entries(cfg, archive, cancel)?;
+    for line in &entries {
         sanitize_entry_path(line)?;
     }
 
+    let bin = require_bsdtar()?;
     std::fs::create_dir_all(dest_dir)?;
     let mut cmd = Command::new(&bin);
     cmd.arg("-xf").arg(archive).arg("-C").arg(dest_dir);
@@ -401,5 +408,41 @@ mod tests {
             crate::error::ErrorCode::Cancelled
         );
         assert!(!cancelled_dest.exists());
+    }
+
+    #[test]
+    fn sevenz_single_tvf_scan_preserves_spaces_and_unicode_and_rejects_traversal() {
+        if find_bsdtar().is_none() {
+            return;
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let staging = tmp.path().join("src");
+        std::fs::create_dir_all(staging.join("sub dir")).unwrap();
+        std::fs::write(staging.join("  lead.png"), b"img1").unwrap();
+        std::fs::write(staging.join("sub dir").join("第 02 页.jpg"), b"img2").unwrap();
+
+        let archive = tmp.path().join("unicode.cb7");
+        let status = Command::new("/usr/bin/bsdtar")
+            .args(["--format", "7zip", "-cf"])
+            .arg(&archive)
+            .args(["-C"])
+            .arg(&staging)
+            .args(["  lead.png", "sub dir"])
+            .status()
+            .unwrap();
+        assert!(status.success());
+
+        let cfg = AppConfig::default();
+        let (pages, has_ci, _) = list_7z_images(&cfg, &archive).unwrap();
+        assert!(!has_ci);
+        assert_eq!(pages, vec!["  lead.png", "sub dir/第 02 页.jpg"]);
+
+        let traversal_listing = "-rw-r--r--  0 0      0          10 Dec 26 09:30 ../escape.png\n";
+        let entries = parse_tvf_entries(&cfg, traversal_listing).unwrap();
+        assert_eq!(entries, vec!["../escape.png"]);
+        assert_eq!(
+            sanitize_entry_path(&entries[0]).unwrap_err().code,
+            crate::error::ErrorCode::PathTraversal
+        );
     }
 }

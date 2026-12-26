@@ -357,7 +357,9 @@ pub async fn dispatch(
         }
         "library.touch" => {
             let p: TouchLibraryParams = parse_params(params)?;
-            scheduler.touch_library(&p.path, p.page)?;
+            tokio::task::spawn_blocking(move || scheduler.touch_library(&p.path, p.page))
+                .await
+                .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
             Ok(json!({ "ok": true }))
         }
         "library.collection.create" => {

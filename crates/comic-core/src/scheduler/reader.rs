@@ -72,7 +72,7 @@ impl Scheduler {
         let id = self
             .reader_enhance_cancel_seq
             .fetch_add(1, Ordering::Relaxed);
-        let cache_key = crate::reader::source_cache_key(src.as_path());
+        let cache_key = crate::reader::source_cache_key_cached(src.as_path());
         {
             let mut slots = self
                 .reader_enhance_cancels
@@ -300,25 +300,81 @@ impl Scheduler {
     }
 
     async fn find_live_job_id_for_source(&self, source: &str) -> Option<String> {
-        let src = PathBuf::from(source);
-        let map = self.jobs.read().await;
-        for (id, live) in map.iter() {
-            let m = live.manifest.read().await;
-            if m.source.path == src {
-                return Some(id.clone());
-            }
-        }
-        None
+        let want = super::source_key(Path::new(source));
+        self.live_id_for_source(&want).await
     }
 
     async fn find_job_id_for_source(&self, source: &str) -> Option<String> {
-        if let Some(id) = self.find_live_job_id_for_source(source).await {
-            return Some(id);
-        }
-        let jobs = self.list_jobs().await.ok()?;
-        let src = PathBuf::from(source);
-        jobs.into_iter()
-            .find(|j| Path::new(&j.source) == src.as_path() || j.source == source)
-            .map(|j| j.job_id)
+        let want = super::source_key(Path::new(source));
+        let live_ids: HashSet<String> = {
+            let map = self.jobs.read().await;
+            for (id, live) in map.iter() {
+                if super::source_key(&live.source) == want {
+                    return Some(id.clone());
+                }
+            }
+            map.keys().cloned().collect()
+        };
+        let jobs_dir = self.cfg.jobs_dir();
+        let source_owned = source.to_string();
+        tokio::task::spawn_blocking(move || {
+            find_disk_job_id_for_source(&jobs_dir, &live_ids, &source_owned, &want)
+        })
+        .await
+        .ok()
+        .flatten()
     }
+}
+
+#[derive(serde::Deserialize)]
+struct ManifestSourceRef {
+    #[serde(default)]
+    job_id: String,
+    source: ManifestSourcePathRef,
+}
+
+#[derive(serde::Deserialize)]
+struct ManifestSourcePathRef {
+    path: PathBuf,
+}
+
+fn find_disk_job_id_for_source(
+    jobs_dir: &Path,
+    live_ids: &HashSet<String>,
+    source_raw: &str,
+    want_key: &str,
+) -> Option<String> {
+    let rd = std::fs::read_dir(jobs_dir).ok()?;
+    let mut dirs: Vec<(String, PathBuf)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let id = e.file_name().to_string_lossy().into_owned();
+            let p = e.path();
+            if live_ids.contains(&id) || !p.is_dir() {
+                return None;
+            }
+            Some((id, p))
+        })
+        .collect();
+    // Match list_jobs ordering: descending job_id, stop at first matching manifest.
+    dirs.sort_by(|a, b| b.0.cmp(&a.0));
+    for (id, dir) in dirs {
+        let manifest_path = JobManifest::manifest_path(&dir);
+        let Ok(data) = std::fs::read(&manifest_path) else {
+            continue;
+        };
+        let Ok(meta) = serde_json::from_slice::<ManifestSourceRef>(&data) else {
+            continue;
+        };
+        if super::source_key(&meta.source.path) == want_key
+            || meta.source.path.to_string_lossy() == source_raw
+        {
+            return Some(if meta.job_id.is_empty() {
+                id
+            } else {
+                meta.job_id
+            });
+        }
+    }
+    None
 }

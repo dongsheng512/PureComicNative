@@ -441,89 +441,107 @@ impl LibraryStore {
     }
 
     pub fn upsert_path(&mut self, raw: &Path, cfg: &AppConfig) -> AppResult<LibraryEntry> {
-        let path = canonicalize_or_abs(raw);
-        if is_hidden(&path) {
-            return Err(AppError::invalid("忽略隐藏文件"));
-        }
-        let id = source_cache_key(&path);
-        if let Some(pos) = self
+        let (path, id) = prepare_upsert_meta(raw)?;
+        let (cover_dir, existing) = self.snapshot_matching_entry(&path, &id);
+        let outcome = compute_upsert_outcome(&path, id, existing, &cover_dir, cfg)?;
+        self.apply_upsert_outcome(outcome)
+    }
+
+    pub(crate) fn snapshot_matching_entry(
+        &self,
+        abs: &Path,
+        id: &str,
+    ) -> (PathBuf, Option<LibraryEntry>) {
+        let existing = self
             .entries
             .iter()
-            .position(|e| e.id == id || paths_eq(&e.path, &path))
-        {
-            let existing = &mut self.entries[pos];
-            existing.missing = !path.exists();
-            existing.path = path.display().to_string();
-            // 重新导入时刷新页数（例如原先把 __MACOSX 算进页数）
-            if let Ok(v) = archive::validate_source(&path, cfg) {
-                if existing.page_count != v.page_count {
-                    existing.page_count = v.page_count;
-                    if let Some(c) = existing.cover_path.take() {
-                        let _ = std::fs::remove_file(&c);
+            .find(|e| e.id == id || paths_eq(&e.path, abs))
+            .cloned();
+        (self.cover_dir.clone(), existing)
+    }
+
+    pub(crate) fn apply_upsert_outcome(
+        &mut self,
+        outcome: UpsertOutcome,
+    ) -> AppResult<LibraryEntry> {
+        let snap = match outcome {
+            UpsertOutcome::Updated {
+                id,
+                path,
+                kind,
+                page_count,
+                cover,
+                clear_cover,
+            } => {
+                let p = Path::new(&path);
+                if let Some(existing) = self
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.id == id || paths_eq(&e.path, p))
+                {
+                    existing.missing = !p.exists();
+                    existing.path = path;
+                    existing.kind = kind;
+                    existing.page_count = page_count;
+                    if clear_cover {
+                        existing.cover_path = None;
+                        existing.cover_len = None;
+                        existing.cover_mtime = None;
                     }
-                    existing.cover_len = None;
-                    existing.cover_mtime = None;
-                    let dest = cover_dest(&self.cover_dir, existing);
-                    let _ = std::fs::remove_file(&dest);
+                    if let Some(c) = cover {
+                        set_cover_path(existing, c);
+                    }
+                    existing.clone()
                 } else {
-                    existing.page_count = v.page_count;
+                    let missing = !p.exists();
+                    let title = title_from_source(p);
+                    let mut entry = LibraryEntry {
+                        id,
+                        path,
+                        kind,
+                        title,
+                        page_count,
+                        cover_path: None,
+                        cover_len: None,
+                        cover_mtime: None,
+                        last_read_page: 0,
+                        added_at: Utc::now(),
+                        last_opened_at: None,
+                        job_id: None,
+                        enhance_state: "none".into(),
+                        output_path: None,
+                        missing,
+                    };
+                    if let Some(c) = cover {
+                        set_cover_path(&mut entry, c);
+                    }
+                    self.entries.push(entry.clone());
+                    entry
                 }
-                existing.kind = kind_str(v.kind);
             }
-            if existing.page_count == 0 || !cover_is_current(existing) {
-                if let Ok(cover) = ensure_cover(existing, &self.cover_dir, cfg) {
-                    set_cover_path(existing, cover);
+            UpsertOutcome::New(entry) => {
+                let p = PathBuf::from(&entry.path);
+                if let Some(existing) = self
+                    .entries
+                    .iter_mut()
+                    .find(|e| e.id == entry.id || paths_eq(&e.path, &p))
+                {
+                    existing.missing = entry.missing;
+                    existing.path = entry.path;
+                    existing.kind = entry.kind;
+                    existing.page_count = entry.page_count;
+                    if let Some(c) = entry.cover_path {
+                        set_cover_path(existing, PathBuf::from(c));
+                    }
+                    existing.clone()
+                } else {
+                    self.entries.push(entry.clone());
+                    entry
                 }
             }
-            let snap = existing.clone();
-            self.save()?;
-            return Ok(snap);
-        }
-
-        let kind = SourceKind::detect(&path);
-        if matches!(kind, SourceKind::Unknown) {
-            return Err(AppError::unsupported("不是可导入的漫画文件或图片文件夹"));
-        }
-
-        let (kind_label, page_count) = match archive::validate_source(&path, cfg) {
-            Ok(v) => (kind_str(v.kind), v.page_count),
-            Err(e) if path.is_file() && is_comic_archive(&path) => {
-                tracing::warn!(error = %e.message, path = %path.display(), "validate failed, still index");
-                (kind_str(kind), 0)
-            }
-            Err(e) => return Err(e),
         };
-
-        let mut entry = LibraryEntry {
-            id: id.clone(),
-            path: path.display().to_string(),
-            kind: kind_label,
-            title: title_from_source(&path),
-            page_count,
-            cover_path: None,
-            cover_len: None,
-            cover_mtime: None,
-            last_read_page: 0,
-            added_at: Utc::now(),
-            last_opened_at: None,
-            job_id: None,
-            enhance_state: "none".into(),
-            output_path: None,
-            missing: !path.exists(),
-        };
-        match ensure_cover(&entry, &self.cover_dir, cfg) {
-            Ok(cover) => set_cover_path(&mut entry, cover),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e.message,
-                    path = %path.display(),
-                    "cover generation failed"
-                );
-            }
-        }
-        self.entries.push(entry.clone());
         self.save()?;
-        Ok(entry)
+        Ok(snap)
     }
 
     pub fn remove(&mut self, id: &str) -> AppResult<bool> {
@@ -772,28 +790,23 @@ impl LibraryStore {
     }
 
     pub fn preview_scan(&self, root: &Path) -> AppResult<LibraryScanPreview> {
-        if !root.is_dir() {
-            return Err(AppError::invalid("扫描路径不是文件夹"));
-        }
-        if is_system_root(root) {
-            return Err(AppError::invalid("拒绝扫描系统根目录"));
-        }
-        let (found, truncated) = discover_comics(root);
-        let mut truncated = truncated;
-        let mut found = found;
-        if found.len() > SCAN_MAX_CANDIDATES {
-            found.truncate(SCAN_MAX_CANDIDATES);
-            truncated = true;
-        }
-        let candidates = found
+        let scan = discover_scan_candidates(root)?;
+        Ok(self.mark_existing_candidates(scan))
+    }
+
+    pub(crate) fn mark_existing_candidates(&self, scan: ScanCandidates) -> LibraryScanPreview {
+        let existing_ids: std::collections::HashSet<&str> =
+            self.entries.iter().map(|e| e.id.as_str()).collect();
+        let existing_paths: std::collections::HashSet<PathBuf> = self
+            .entries
+            .iter()
+            .map(|e| canonicalize_or_abs(Path::new(&e.path)))
+            .collect();
+        let candidates = scan
+            .entries
             .into_iter()
-            .map(|p| {
-                let abs = canonicalize_or_abs(&p);
-                let id = source_cache_key(&abs);
-                let already = self
-                    .entries
-                    .iter()
-                    .any(|e| e.id == id || paths_eq(&e.path, &abs));
+            .map(|(abs, id)| {
+                let already = existing_ids.contains(id.as_str()) || existing_paths.contains(&abs);
                 LibraryScanCandidate {
                     path: abs.display().to_string(),
                     title: title_from_source(&abs),
@@ -802,11 +815,11 @@ impl LibraryStore {
                 }
             })
             .collect();
-        Ok(LibraryScanPreview {
-            root: canonicalize_or_abs(root).display().to_string(),
-            truncated,
+        LibraryScanPreview {
+            root: scan.root_abs.display().to_string(),
+            truncated: scan.truncated,
             candidates,
-        })
+        }
     }
 
     pub fn import_paths(
@@ -814,151 +827,50 @@ impl LibraryStore {
         paths: &[PathBuf],
         cfg: &AppConfig,
     ) -> AppResult<LibraryScanResult> {
-        use rayon::prelude::*;
+        let metas = prepare_import_metas(paths)?;
+        let (cover_dir, tasks) = self.snapshot_import_tasks(metas);
+        let outcomes = compute_import_outcomes(tasks, &cover_dir, cfg);
+        self.apply_import_outcomes(outcomes)
+    }
 
-        if paths.len() > IMPORT_MAX_BATCH {
-            return Err(AppError::invalid(format!(
-                "单批导入上限 {IMPORT_MAX_BATCH}（当前 {}）",
-                paths.len()
-            )));
+    pub(crate) fn snapshot_import_tasks(
+        &self,
+        metas: Vec<Option<ImportMeta>>,
+    ) -> (PathBuf, Vec<Option<ImportPrepTask>>) {
+        let mut by_id: std::collections::HashMap<&str, &LibraryEntry> =
+            std::collections::HashMap::with_capacity(self.entries.len());
+        let mut by_path: std::collections::HashMap<PathBuf, &LibraryEntry> =
+            std::collections::HashMap::with_capacity(self.entries.len());
+        for e in &self.entries {
+            by_id.insert(e.id.as_str(), e);
+            by_path.insert(canonicalize_or_abs(Path::new(&e.path)), e);
         }
-
-        enum PrepOutcome {
-            Empty,
-            SkippedDir,
-            Failed,
-            Existing {
-                existing_idx: usize,
-                new_path: String,
-                new_kind: String,
-                new_page_count: u32,
-                new_cover: Option<PathBuf>,
-                prior_pages: u32,
-                title: String,
-            },
-            New(LibraryEntry),
-        }
-
-        struct PrepTask {
-            raw_is_dir: bool,
-            abs: PathBuf,
-            id: String,
-            existing: Option<(usize, LibraryEntry)>,
-        }
-
-        let mut tasks: Vec<Option<PrepTask>> = Vec::with_capacity(paths.len());
-        for p in paths {
-            if p.as_os_str().is_empty() {
-                tasks.push(None);
-                continue;
-            }
-            let abs = canonicalize_or_abs(p);
-            let id = source_cache_key(&abs);
-            let existing = self
-                .entries
-                .iter()
-                .enumerate()
-                .find(|(_, e)| e.id == id || paths_eq(&e.path, p) || paths_eq(&e.path, &abs))
-                .map(|(i, e)| (i, e.clone()));
-            tasks.push(Some(PrepTask {
-                raw_is_dir: p.is_dir(),
-                abs,
-                id,
-                existing,
-            }));
-        }
-
-        let cover_dir = &self.cover_dir;
-        let outcomes: Vec<PrepOutcome> = tasks
-            .into_par_iter()
-            .map(|maybe_task| {
-                let Some(task) = maybe_task else {
-                    return PrepOutcome::Empty;
-                };
-                if is_hidden(&task.abs) {
-                    return if task.raw_is_dir {
-                        PrepOutcome::SkippedDir
-                    } else {
-                        PrepOutcome::Failed
-                    };
-                }
-                if let Some((idx, mut existing)) = task.existing {
-                    let prior_pages = existing.page_count;
-                    if let Ok(v) = archive::validate_source(&task.abs, cfg) {
-                        if existing.page_count != v.page_count {
-                            existing.page_count = v.page_count;
-                            if let Some(c) = existing.cover_path.take() {
-                                let _ = std::fs::remove_file(&c);
-                            }
-                            existing.cover_len = None;
-                            existing.cover_mtime = None;
-                            let dest = cover_dest(cover_dir, &existing);
-                            let _ = std::fs::remove_file(&dest);
-                        }
-                        existing.kind = kind_str(v.kind);
+        let tasks = metas
+            .into_iter()
+            .map(|m| {
+                m.map(|meta| {
+                    let existing = by_id
+                        .get(meta.id.as_str())
+                        .copied()
+                        .or_else(|| by_path.get(&meta.raw_abs).copied())
+                        .or_else(|| by_path.get(&meta.abs).copied())
+                        .cloned();
+                    ImportPrepTask {
+                        raw_is_dir: meta.raw_is_dir,
+                        abs: meta.abs,
+                        id: meta.id,
+                        existing,
                     }
-                    let new_cover = if existing.page_count == 0 || !cover_is_current(&existing) {
-                        ensure_cover(&existing, cover_dir, cfg).ok()
-                    } else {
-                        None
-                    };
-                    return PrepOutcome::Existing {
-                        existing_idx: idx,
-                        new_path: task.abs.display().to_string(),
-                        new_kind: existing.kind,
-                        new_page_count: existing.page_count,
-                        new_cover,
-                        prior_pages,
-                        title: existing.title,
-                    };
-                }
-
-                let kind = SourceKind::detect(&task.abs);
-                if matches!(kind, SourceKind::Unknown) {
-                    return if task.raw_is_dir {
-                        PrepOutcome::SkippedDir
-                    } else {
-                        PrepOutcome::Failed
-                    };
-                }
-                let (kind_label, page_count) = match archive::validate_source(&task.abs, cfg) {
-                    Ok(v) => (kind_str(v.kind), v.page_count),
-                    Err(e) if task.abs.is_file() && is_comic_archive(&task.abs) => {
-                        tracing::warn!(error = %e.message, path = %task.abs.display(), "validate failed, still index");
-                        (kind_str(kind), 0)
-                    }
-                    Err(_) => {
-                        return if task.raw_is_dir {
-                            PrepOutcome::SkippedDir
-                        } else {
-                            PrepOutcome::Failed
-                        };
-                    }
-                };
-                let mut entry = LibraryEntry {
-                    id: task.id,
-                    path: task.abs.display().to_string(),
-                    kind: kind_label,
-                    title: title_from_source(&task.abs),
-                    page_count,
-                    cover_path: None,
-                    cover_len: None,
-                    cover_mtime: None,
-                    last_read_page: 0,
-                    added_at: Utc::now(),
-                    last_opened_at: None,
-                    job_id: None,
-                    enhance_state: "none".into(),
-                    output_path: None,
-                    missing: !task.abs.exists(),
-                };
-                if let Ok(cover) = ensure_cover(&entry, cover_dir, cfg) {
-                    set_cover_path(&mut entry, cover);
-                }
-                PrepOutcome::New(entry)
+                })
             })
             .collect();
+        (self.cover_dir.clone(), tasks)
+    }
 
+    pub(crate) fn apply_import_outcomes(
+        &mut self,
+        outcomes: Vec<ImportPrepOutcome>,
+    ) -> AppResult<LibraryScanResult> {
         let mut added = 0u32;
         let mut updated = 0u32;
         let mut existed = 0u32;
@@ -970,40 +882,98 @@ impl LibraryStore {
 
         for outcome in outcomes {
             match outcome {
-                PrepOutcome::Empty | PrepOutcome::SkippedDir => skipped += 1,
-                PrepOutcome::Failed => failed += 1,
-                PrepOutcome::Existing {
-                    existing_idx,
+                ImportPrepOutcome::Empty | ImportPrepOutcome::SkippedDir => skipped += 1,
+                ImportPrepOutcome::Failed => failed += 1,
+                ImportPrepOutcome::Existing {
+                    id,
                     new_path,
                     new_kind,
                     new_page_count,
                     new_cover,
+                    clear_cover,
                     prior_pages,
                     title,
                 } => {
-                    let e = &mut self.entries[existing_idx];
-                    e.missing = !Path::new(&new_path).exists();
-                    e.path = new_path;
-                    e.kind = new_kind;
-                    e.page_count = new_page_count;
-                    if let Some(cover) = new_cover {
-                        set_cover_path(e, cover);
+                    let p = Path::new(&new_path);
+                    if let Some(e) = self
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.id == id || paths_eq(&e.path, p))
+                    {
+                        e.missing = !p.exists();
+                        e.path = new_path;
+                        e.kind = new_kind;
+                        e.page_count = new_page_count;
+                        if clear_cover {
+                            e.cover_path = None;
+                            e.cover_len = None;
+                            e.cover_mtime = None;
+                        }
+                        if let Some(cover) = new_cover {
+                            set_cover_path(e, cover);
+                        }
+                        existed += 1;
+                        if prior_pages != new_page_count {
+                            updated += 1;
+                            titles.push(title);
+                        }
+                        dirty = true;
+                    } else {
+                        let missing = !p.exists();
+                        let mut entry = LibraryEntry {
+                            id: id.clone(),
+                            path: new_path,
+                            kind: new_kind,
+                            title: title.clone(),
+                            page_count: new_page_count,
+                            cover_path: None,
+                            cover_len: None,
+                            cover_mtime: None,
+                            last_read_page: 0,
+                            added_at: Utc::now(),
+                            last_opened_at: None,
+                            job_id: None,
+                            enhance_state: "none".into(),
+                            output_path: None,
+                            missing,
+                        };
+                        if let Some(cover) = new_cover {
+                            set_cover_path(&mut entry, cover);
+                        }
+                        if seen_new_ids.insert(id) {
+                            added += 1;
+                            titles.push(title);
+                            self.entries.push(entry);
+                            dirty = true;
+                        } else {
+                            existed += 1;
+                        }
                     }
-                    existed += 1;
-                    if prior_pages != new_page_count {
-                        updated += 1;
-                        titles.push(title);
-                    }
-                    dirty = true;
                 }
-                PrepOutcome::New(entry) => {
+                ImportPrepOutcome::New(entry) => {
                     if !seen_new_ids.insert(entry.id.clone()) {
                         existed += 1;
                         continue;
                     }
-                    added += 1;
-                    titles.push(entry.title.clone());
-                    self.entries.push(entry);
+                    let p = PathBuf::from(&entry.path);
+                    if let Some(e) = self
+                        .entries
+                        .iter_mut()
+                        .find(|e| e.id == entry.id || paths_eq(&e.path, &p))
+                    {
+                        e.missing = entry.missing;
+                        e.path = entry.path;
+                        e.kind = entry.kind;
+                        e.page_count = entry.page_count;
+                        if let Some(cover) = entry.cover_path {
+                            set_cover_path(e, PathBuf::from(cover));
+                        }
+                        existed += 1;
+                    } else {
+                        added += 1;
+                        titles.push(entry.title.clone());
+                        self.entries.push(entry);
+                    }
                     dirty = true;
                 }
             }
@@ -1022,6 +992,312 @@ impl LibraryStore {
             message,
         })
     }
+}
+
+pub(crate) enum UpsertOutcome {
+    Updated {
+        id: String,
+        path: String,
+        kind: String,
+        page_count: u32,
+        cover: Option<PathBuf>,
+        clear_cover: bool,
+    },
+    New(LibraryEntry),
+}
+
+pub(crate) fn prepare_upsert_meta(raw: &Path) -> AppResult<(PathBuf, String)> {
+    let path = canonicalize_or_abs(raw);
+    if is_hidden(&path) {
+        return Err(AppError::invalid("忽略隐藏文件"));
+    }
+    let id = source_cache_key(&path);
+    Ok((path, id))
+}
+
+pub(crate) fn compute_upsert_outcome(
+    path: &Path,
+    id: String,
+    existing: Option<LibraryEntry>,
+    cover_dir: &Path,
+    cfg: &AppConfig,
+) -> AppResult<UpsertOutcome> {
+    if let Some(mut existing) = existing {
+        let mut clear_cover = false;
+        // 重新导入时刷新页数（例如原先把 __MACOSX 算进页数）
+        if let Ok(v) = archive::validate_source(path, cfg) {
+            if existing.page_count != v.page_count {
+                existing.page_count = v.page_count;
+                if let Some(c) = existing.cover_path.take() {
+                    let _ = std::fs::remove_file(&c);
+                }
+                existing.cover_len = None;
+                existing.cover_mtime = None;
+                let dest = cover_dest(cover_dir, &existing);
+                let _ = std::fs::remove_file(&dest);
+                clear_cover = true;
+            } else {
+                existing.page_count = v.page_count;
+            }
+            existing.kind = kind_str(v.kind);
+        }
+        let cover = if existing.page_count == 0 || !cover_is_current(&existing) {
+            ensure_cover(&existing, cover_dir, cfg).ok()
+        } else {
+            None
+        };
+        return Ok(UpsertOutcome::Updated {
+            id: existing.id,
+            path: path.display().to_string(),
+            kind: existing.kind,
+            page_count: existing.page_count,
+            cover,
+            clear_cover,
+        });
+    }
+
+    let kind = SourceKind::detect(path);
+    if matches!(kind, SourceKind::Unknown) {
+        return Err(AppError::unsupported("不是可导入的漫画文件或图片文件夹"));
+    }
+
+    let (kind_label, page_count) = match archive::validate_source(path, cfg) {
+        Ok(v) => (kind_str(v.kind), v.page_count),
+        Err(e) if path.is_file() && is_comic_archive(path) => {
+            tracing::warn!(error = %e.message, path = %path.display(), "validate failed, still index");
+            (kind_str(kind), 0)
+        }
+        Err(e) => return Err(e),
+    };
+
+    let mut entry = LibraryEntry {
+        id,
+        path: path.display().to_string(),
+        kind: kind_label,
+        title: title_from_source(path),
+        page_count,
+        cover_path: None,
+        cover_len: None,
+        cover_mtime: None,
+        last_read_page: 0,
+        added_at: Utc::now(),
+        last_opened_at: None,
+        job_id: None,
+        enhance_state: "none".into(),
+        output_path: None,
+        missing: !path.exists(),
+    };
+    match ensure_cover(&entry, cover_dir, cfg) {
+        Ok(cover) => set_cover_path(&mut entry, cover),
+        Err(e) => {
+            tracing::warn!(
+                error = %e.message,
+                path = %path.display(),
+                "cover generation failed"
+            );
+        }
+    }
+    Ok(UpsertOutcome::New(entry))
+}
+
+pub(crate) struct ScanCandidates {
+    root_abs: PathBuf,
+    truncated: bool,
+    entries: Vec<(PathBuf, String)>,
+}
+
+pub(crate) fn discover_scan_candidates(root: &Path) -> AppResult<ScanCandidates> {
+    if !root.is_dir() {
+        return Err(AppError::invalid("扫描路径不是文件夹"));
+    }
+    if is_system_root(root) {
+        return Err(AppError::invalid("拒绝扫描系统根目录"));
+    }
+    let (mut found, mut truncated) = discover_comics(root);
+    if found.len() > SCAN_MAX_CANDIDATES {
+        found.truncate(SCAN_MAX_CANDIDATES);
+        truncated = true;
+    }
+    let entries = found
+        .into_iter()
+        .map(|p| {
+            let abs = canonicalize_or_abs(&p);
+            let id = source_cache_key(&abs);
+            (abs, id)
+        })
+        .collect();
+    Ok(ScanCandidates {
+        root_abs: canonicalize_or_abs(root),
+        truncated,
+        entries,
+    })
+}
+
+pub(crate) struct ImportMeta {
+    raw_is_dir: bool,
+    raw_abs: PathBuf,
+    abs: PathBuf,
+    id: String,
+}
+
+pub(crate) struct ImportPrepTask {
+    raw_is_dir: bool,
+    abs: PathBuf,
+    id: String,
+    existing: Option<LibraryEntry>,
+}
+
+pub(crate) enum ImportPrepOutcome {
+    Empty,
+    SkippedDir,
+    Failed,
+    Existing {
+        id: String,
+        new_path: String,
+        new_kind: String,
+        new_page_count: u32,
+        new_cover: Option<PathBuf>,
+        clear_cover: bool,
+        prior_pages: u32,
+        title: String,
+    },
+    New(LibraryEntry),
+}
+
+pub(crate) fn prepare_import_metas(paths: &[PathBuf]) -> AppResult<Vec<Option<ImportMeta>>> {
+    if paths.len() > IMPORT_MAX_BATCH {
+        return Err(AppError::invalid(format!(
+            "单批导入上限 {IMPORT_MAX_BATCH}（当前 {}）",
+            paths.len()
+        )));
+    }
+    let metas = paths
+        .iter()
+        .map(|p| {
+            if p.as_os_str().is_empty() {
+                None
+            } else {
+                let raw_is_dir = p.is_dir();
+                let abs = canonicalize_or_abs(p);
+                let raw_abs = if p.is_absolute() {
+                    p.to_path_buf()
+                } else {
+                    std::env::current_dir()
+                        .map(|c| c.join(p))
+                        .unwrap_or_else(|_| p.to_path_buf())
+                };
+                let id = source_cache_key(&abs);
+                Some(ImportMeta {
+                    raw_is_dir,
+                    raw_abs,
+                    abs,
+                    id,
+                })
+            }
+        })
+        .collect();
+    Ok(metas)
+}
+
+pub(crate) fn compute_import_outcomes(
+    tasks: Vec<Option<ImportPrepTask>>,
+    cover_dir: &Path,
+    cfg: &AppConfig,
+) -> Vec<ImportPrepOutcome> {
+    use rayon::prelude::*;
+
+    tasks
+        .into_par_iter()
+        .map(|maybe_task| {
+            let Some(task) = maybe_task else {
+                return ImportPrepOutcome::Empty;
+            };
+            if is_hidden(&task.abs) {
+                return if task.raw_is_dir {
+                    ImportPrepOutcome::SkippedDir
+                } else {
+                    ImportPrepOutcome::Failed
+                };
+            }
+            if let Some(mut existing) = task.existing {
+                let prior_pages = existing.page_count;
+                let mut clear_cover = false;
+                if let Ok(v) = archive::validate_source(&task.abs, cfg) {
+                    if existing.page_count != v.page_count {
+                        existing.page_count = v.page_count;
+                        if let Some(c) = existing.cover_path.take() {
+                            let _ = std::fs::remove_file(&c);
+                        }
+                        existing.cover_len = None;
+                        existing.cover_mtime = None;
+                        let dest = cover_dest(cover_dir, &existing);
+                        let _ = std::fs::remove_file(&dest);
+                        clear_cover = true;
+                    }
+                    existing.kind = kind_str(v.kind);
+                }
+                let new_cover = if existing.page_count == 0 || !cover_is_current(&existing) {
+                    ensure_cover(&existing, cover_dir, cfg).ok()
+                } else {
+                    None
+                };
+                return ImportPrepOutcome::Existing {
+                    id: existing.id,
+                    new_path: task.abs.display().to_string(),
+                    new_kind: existing.kind,
+                    new_page_count: existing.page_count,
+                    new_cover,
+                    clear_cover,
+                    prior_pages,
+                    title: existing.title,
+                };
+            }
+
+            let kind = SourceKind::detect(&task.abs);
+            if matches!(kind, SourceKind::Unknown) {
+                return if task.raw_is_dir {
+                    ImportPrepOutcome::SkippedDir
+                } else {
+                    ImportPrepOutcome::Failed
+                };
+            }
+            let (kind_label, page_count) = match archive::validate_source(&task.abs, cfg) {
+                Ok(v) => (kind_str(v.kind), v.page_count),
+                Err(e) if task.abs.is_file() && is_comic_archive(&task.abs) => {
+                    tracing::warn!(error = %e.message, path = %task.abs.display(), "validate failed, still index");
+                    (kind_str(kind), 0)
+                }
+                Err(_) => {
+                    return if task.raw_is_dir {
+                        ImportPrepOutcome::SkippedDir
+                    } else {
+                        ImportPrepOutcome::Failed
+                    };
+                }
+            };
+            let mut entry = LibraryEntry {
+                id: task.id,
+                path: task.abs.display().to_string(),
+                kind: kind_label,
+                title: title_from_source(&task.abs),
+                page_count,
+                cover_path: None,
+                cover_len: None,
+                cover_mtime: None,
+                last_read_page: 0,
+                added_at: Utc::now(),
+                last_opened_at: None,
+                job_id: None,
+                enhance_state: "none".into(),
+                output_path: None,
+                missing: !task.abs.exists(),
+            };
+            if let Ok(cover) = ensure_cover(&entry, cover_dir, cfg) {
+                set_cover_path(&mut entry, cover);
+            }
+            ImportPrepOutcome::New(entry)
+        })
+        .collect()
 }
 
 fn kind_str(k: SourceKind) -> String {

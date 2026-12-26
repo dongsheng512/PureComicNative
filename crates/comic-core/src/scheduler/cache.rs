@@ -22,9 +22,14 @@ impl Scheduler {
         // "置 abandoned 标志防目录复活"这一整套。绝不在这里自己 remove_dir_all。
         if id == G::Jobs {
             let jobs_dir = self.cfg.jobs_dir();
-            let before = dir_total_bytes(&jobs_dir);
+            let before_dir = jobs_dir.clone();
+            let before = tokio::task::spawn_blocking(move || dir_total_bytes(&before_dir))
+                .await
+                .map_err(|e| AppError::internal(format!("统计任务目录 join: {e}")))?;
             let removed = self.clear_finished_jobs().await?;
-            let after = dir_total_bytes(&jobs_dir);
+            let after = tokio::task::spawn_blocking(move || dir_total_bytes(&jobs_dir))
+                .await
+                .map_err(|e| AppError::internal(format!("统计任务目录 join: {e}")))?;
             return Ok(crate::cache::CacheClearResult {
                 removed,
                 bytes_freed: before.saturating_sub(after),
@@ -102,12 +107,20 @@ impl Scheduler {
                 return Err(AppError::invalid("任务正在进行中，请先在队列里取消"));
             }
             let dir = self.cfg.jobs_dir().join(&key);
-            let before = dir_total_bytes(&dir);
+            let before_dir = dir.clone();
+            let before = tokio::task::spawn_blocking(move || dir_total_bytes(&before_dir))
+                .await
+                .map_err(|e| AppError::internal(format!("统计任务目录 join: {e}")))?;
             // 仍走 remove_job：它带 uuid 格式校验 + 防目录复活
             self.remove_job(&key).await?;
-            let after = dir_total_bytes(&dir);
+            let after_dir = dir.clone();
+            let (after, exists) = tokio::task::spawn_blocking(move || {
+                (dir_total_bytes(&after_dir), after_dir.exists())
+            })
+            .await
+            .map_err(|e| AppError::internal(format!("统计任务目录 join: {e}")))?;
             return Ok(crate::cache::CacheClearResult {
-                removed: u32::from(before != after || !dir.exists()),
+                removed: u32::from(before != after || !exists),
                 bytes_freed: before.saturating_sub(after),
             });
         }
@@ -209,10 +222,18 @@ impl Scheduler {
         // 任务目录单独走 remove_job：它带 uuid 格式校验 + 防目录复活
         for p in parts.iter().filter(|p| p.group == G::Jobs) {
             let dir = self.cfg.jobs_dir().join(&p.key);
-            let before = dir_total_bytes(&dir);
+            let before_dir = dir.clone();
+            let before = tokio::task::spawn_blocking(move || dir_total_bytes(&before_dir))
+                .await
+                .map_err(|e| AppError::internal(format!("统计任务目录 join: {e}")))?;
             self.remove_job(&p.key).await?;
-            let after = dir_total_bytes(&dir);
-            total.removed += u32::from(before != after || !dir.exists());
+            let after_dir = dir.clone();
+            let (after, exists) = tokio::task::spawn_blocking(move || {
+                (dir_total_bytes(&after_dir), after_dir.exists())
+            })
+            .await
+            .map_err(|e| AppError::internal(format!("统计任务目录 join: {e}")))?;
+            total.removed += u32::from(before != after || !exists);
             total.bytes_freed = total
                 .bytes_freed
                 .saturating_add(before.saturating_sub(after));

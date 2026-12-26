@@ -273,14 +273,18 @@ pub fn write_engine_input(src: &Path, dest: &Path) -> AppResult<()> {
 
 /// Cheap IHDR sniff: is this an 8-bit-depth-challenged PNG (16-bit channels)?
 fn png_is_16bit(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
+    let Ok(mut f) = std::fs::File::open(path) else {
         return false;
     };
     // PNG signature 8B + IHDR len 4B + "IHDR" 4B + width 4B + height 4B + bit depth 1B
-    if bytes.len() < 25 || &bytes[0..8] != b"\x89PNG\r\n\x1a\n" {
+    let mut buf = [0u8; 25];
+    if f.read_exact(&mut buf).is_err() {
         return false;
     }
-    let depth = bytes[24];
+    if &buf[0..8] != b"\x89PNG\r\n\x1a\n" {
+        return false;
+    }
+    let depth = buf[24];
     !matches!(depth, 1 | 2 | 4 | 8)
 }
 
@@ -425,5 +429,33 @@ mod tests {
             jpg.windows(2).any(|w| w == [0xFF, 0xC2]),
             "export jpeg is progressive"
         );
+    }
+
+    #[test]
+    fn png_is_16bit_reads_header_only() {
+        let dir = tempfile::tempdir().unwrap();
+
+        let png8 = dir.path().join("8bit.png");
+        let img8: ImageBuffer<Rgb<u8>, Vec<u8>> = ImageBuffer::from_pixel(4, 4, Rgb([1, 2, 3]));
+        DynamicImage::ImageRgb8(img8)
+            .save_with_format(&png8, ImgFmt::Png)
+            .unwrap();
+        assert!(!png_is_16bit(&png8));
+
+        let png16 = dir.path().join("16bit.png");
+        let img16: ImageBuffer<image::Rgb<u16>, Vec<u16>> =
+            ImageBuffer::from_pixel(4, 4, image::Rgb([1000, 2000, 3000]));
+        DynamicImage::ImageRgb16(img16)
+            .save_with_format(&png16, ImgFmt::Png)
+            .unwrap();
+        assert!(png_is_16bit(&png16));
+
+        let short = dir.path().join("short.png");
+        std::fs::write(&short, b"\x89PNG\r\n\x1a\n").unwrap();
+        assert!(!png_is_16bit(&short));
+
+        let not_png = dir.path().join("fake.png");
+        std::fs::write(&not_png, vec![0xFFu8; 64]).unwrap();
+        assert!(!png_is_16bit(&not_png));
     }
 }

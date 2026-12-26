@@ -9,7 +9,7 @@ use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, OnceLock};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 /// Whole-book directories under `work_root/reader/{key}/`.
 pub const MAX_READER_CACHE_BOOKS: usize = 10;
@@ -53,11 +53,73 @@ pub fn title_from_source(source: &Path) -> String {
         .unwrap_or_else(|| source.display().to_string())
 }
 
+struct CachedDirKey {
+    path: PathBuf,
+    dir_mtime: Option<SystemTime>,
+    computed_at: Instant,
+    key: String,
+}
+
+const DIR_KEY_CACHE_MAX: usize = 32;
+const DIR_KEY_CACHE_TTL: Duration = Duration::from_secs(2);
+
+fn dir_key_cache() -> &'static Mutex<Vec<CachedDirKey>> {
+    static CACHE: OnceLock<Mutex<Vec<CachedDirKey>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+/// Short-TTL `(path, dir_mtime, TTL)` cached variant of `source_cache_key` for hot
+/// reader paths so repeated page turns/lookups on large image folders avoid full walks.
+pub fn source_cache_key_cached(source: &Path) -> String {
+    source_cache_key_cached_with_ttl(source, DIR_KEY_CACHE_TTL)
+}
+
+fn source_cache_key_cached_with_ttl(source: &Path, ttl: Duration) -> String {
+    let Ok(meta) = std::fs::metadata(source) else {
+        return source_cache_key(source);
+    };
+    if !meta.is_dir() {
+        return source_cache_key_with_meta(source, Some(meta));
+    }
+    let dir_mtime = meta.modified().ok();
+    let now = Instant::now();
+    if let Ok(mut guard) = dir_key_cache().lock() {
+        if let Some(pos) = guard.iter().position(|c| {
+            c.path == source
+                && c.dir_mtime == dir_mtime
+                && now.saturating_duration_since(c.computed_at) <= ttl
+        }) {
+            let entry = guard.remove(pos);
+            let key = entry.key.clone();
+            guard.push(entry);
+            return key;
+        }
+    }
+    let key = source_cache_key_with_meta(source, Some(meta));
+    if let Ok(mut guard) = dir_key_cache().lock() {
+        guard.retain(|c| c.path != source);
+        if guard.len() >= DIR_KEY_CACHE_MAX {
+            guard.remove(0);
+        }
+        guard.push(CachedDirKey {
+            path: source.to_path_buf(),
+            dir_mtime,
+            computed_at: now,
+            key: key.clone(),
+        });
+    }
+    key
+}
+
 pub fn source_cache_key(source: &Path) -> String {
+    let meta = std::fs::metadata(source).ok();
+    source_cache_key_with_meta(source, meta)
+}
+
+fn source_cache_key_with_meta(source: &Path, meta: Option<std::fs::Metadata>) -> String {
     let mut h = Sha256::new();
     h.update(source.to_string_lossy().as_bytes());
     // 内容指纹：同路径被替换（新文件）时不得命中旧增强缓存
-    let meta = std::fs::metadata(source).ok();
     if let Some(m) = meta {
         if m.is_file() {
             h.update(b"|f");
@@ -264,7 +326,7 @@ fn listed_pages_with_key(
     source: &Path,
     cfg: &AppConfig,
 ) -> AppResult<(SourceKind, String, Vec<String>)> {
-    let fingerprint = source_cache_key(source);
+    let fingerprint = source_cache_key_cached(source);
     listed_pages_with_known_key(source, &fingerprint, cfg)
 }
 
@@ -965,5 +1027,29 @@ mod tests {
         std::fs::write(dir.join("001.png"), b"updated-content-001").unwrap();
         let key2 = source_cache_key(&dir);
         assert_ne!(key1, key2);
+    }
+
+    #[test]
+    fn dir_cache_key_cached_respects_ttl_and_dir_mtime() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().join("cached_manga_dir");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("001.png"), b"old-1").unwrap();
+
+        let k1 = source_cache_key_cached_with_ttl(&dir, Duration::from_secs(60));
+        // Overwrite in place without touching dir mtime -> cached key returned within TTL.
+        std::fs::write(dir.join("001.png"), b"updated-content-001").unwrap();
+        let k2 = source_cache_key_cached_with_ttl(&dir, Duration::from_secs(60));
+        assert_eq!(k1, k2);
+
+        // Zero TTL forces recompute and observes the new content.
+        let k3 = source_cache_key_cached_with_ttl(&dir, Duration::from_nanos(0));
+        assert_ne!(k1, k3);
+
+        // Wait briefly and add a new entry so dir mtime advances; cache invalidates even with long TTL.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(dir.join("002.png"), b"new-2").unwrap();
+        let k4 = source_cache_key_cached_with_ttl(&dir, Duration::from_secs(60));
+        assert_ne!(k3, k4);
     }
 }

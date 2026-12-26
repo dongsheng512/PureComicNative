@@ -552,19 +552,15 @@ fn output_artifact_ready(m: &JobManifest) -> Option<std::path::PathBuf> {
     None
 }
 
-/// If enhance finished and output file/dir already exists, flip to Completed.
-/// Fixes stuck UI on 打包中/取消中 after CBZ was written.
-pub fn heal_if_output_ready(m: &mut JobManifest) -> bool {
+/// Cheap read-only check matching `heal_if_output_ready` so callers can avoid
+/// taking a write lock when no healing is needed.
+pub fn needs_heal_if_output_ready(m: &JobManifest) -> bool {
     if matches!(m.state, JobState::Completed) {
         return false;
     }
-
-    let Some(path) = output_artifact_ready(m) else {
+    if output_artifact_ready(m).is_none() {
         return false;
-    };
-
-    // Packing already produced a file: do not wait for every page flag.
-    // Real-CUGAN can finish the CBZ while out_path extensions still mismatch.
+    }
     let packing = matches!(m.state, JobState::Finalizing | JobState::Cancelling);
     let all_done = m.stats.pages_total > 0
         && (m.stats.pages_done >= m.stats.pages_total
@@ -586,6 +582,18 @@ pub fn heal_if_output_ready(m: &mut JobManifest) -> bool {
     if !packing && m.pages.is_empty() && m.stats.pages_total == 0 {
         return false;
     }
+    true
+}
+
+/// If enhance finished and output file/dir already exists, flip to Completed.
+/// Fixes stuck UI on 打包中/取消中 after CBZ was written.
+pub fn heal_if_output_ready(m: &mut JobManifest) -> bool {
+    if !needs_heal_if_output_ready(m) {
+        return false;
+    }
+    let Some(path) = output_artifact_ready(m) else {
+        return false;
+    };
 
     m.output_path = Some(path);
     m.state = JobState::Completed;

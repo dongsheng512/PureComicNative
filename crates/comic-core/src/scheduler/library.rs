@@ -90,11 +90,22 @@ impl Scheduler {
     }
 
     pub fn add_library_path(&self, path: &str) -> AppResult<crate::library::LibraryEntry> {
+        let raw = PathBuf::from(path);
+        let (abs, id) = crate::library::prepare_upsert_meta(&raw)?;
+        let (cover_dir, existing) = {
+            let lib = self
+                .library
+                .lock()
+                .map_err(|_| AppError::internal("书库锁失败"))?;
+            lib.snapshot_matching_entry(&abs, &id)
+        };
+        let outcome =
+            crate::library::compute_upsert_outcome(&abs, id, existing, &cover_dir, &self.cfg)?;
         let mut lib = self
             .library
             .lock()
             .map_err(|_| AppError::internal("书库锁失败"))?;
-        lib.upsert_path(PathBuf::from(path).as_path(), &self.cfg)
+        lib.apply_upsert_outcome(outcome)
     }
 
     pub fn remove_library_entry(&self, id: &str) -> AppResult<()> {
@@ -113,23 +124,34 @@ impl Scheduler {
         &self,
         root: &str,
     ) -> AppResult<crate::library::LibraryScanPreview> {
+        let root_buf = PathBuf::from(root);
+        let scan = crate::library::discover_scan_candidates(&root_buf)?;
         let lib = self
             .library
             .lock()
             .map_err(|_| AppError::internal("书库锁失败"))?;
-        lib.preview_scan(PathBuf::from(root).as_path())
+        Ok(lib.mark_existing_candidates(scan))
     }
 
     pub fn import_library_paths(
         &self,
         paths: &[String],
     ) -> AppResult<crate::library::LibraryScanResult> {
+        let bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
+        let metas = crate::library::prepare_import_metas(&bufs)?;
+        let (cover_dir, tasks) = {
+            let lib = self
+                .library
+                .lock()
+                .map_err(|_| AppError::internal("书库锁失败"))?;
+            lib.snapshot_import_tasks(metas)
+        };
+        let outcomes = crate::library::compute_import_outcomes(tasks, &cover_dir, &self.cfg);
         let mut lib = self
             .library
             .lock()
             .map_err(|_| AppError::internal("书库锁失败"))?;
-        let bufs: Vec<PathBuf> = paths.iter().map(PathBuf::from).collect();
-        lib.import_paths(&bufs, &self.cfg)
+        lib.apply_import_outcomes(outcomes)
     }
 
     pub fn touch_library(&self, path: &str, page: Option<u32>) -> AppResult<()> {

@@ -5,12 +5,18 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 use comic_core::config::AppConfig;
 use comic_core::Scheduler;
-use protocol::{ProgressPayload, RpcError, RpcEvent, RpcRequest, RpcResponse};
+use protocol::{ProgressPayload, RpcError, RpcRequest, RpcResponse};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::sync::mpsc;
+
+#[derive(serde::Serialize)]
+struct TypedRpcEvent<'a, T: serde::Serialize> {
+    event: &'a str,
+    payload: &'a T,
+}
 
 struct CliArgs {
     work_root: Option<PathBuf>,
@@ -126,13 +132,21 @@ async fn main() {
 
     let (tx, mut rx) = mpsc::unbounded_channel::<String>();
     let writer_handle = tokio::spawn(async move {
-        let mut stdout = tokio::io::stdout();
-        while let Some(line) = rx.recv().await {
-            if stdout.write_all(line.as_bytes()).await.is_err() {
+        let mut stdout = BufWriter::with_capacity(64 * 1024, tokio::io::stdout());
+        while let Some(first) = rx.recv().await {
+            if stdout.write_all(first.as_bytes()).await.is_err() {
                 break;
             }
             if stdout.write_all(b"\n").await.is_err() {
                 break;
+            }
+            while let Ok(next) = rx.try_recv() {
+                if stdout.write_all(next.as_bytes()).await.is_err() {
+                    return;
+                }
+                if stdout.write_all(b"\n").await.is_err() {
+                    return;
+                }
             }
             if stdout.flush().await.is_err() {
                 break;
@@ -152,20 +166,21 @@ async fn main() {
                 eta_sec: ev.eta_sec,
                 message: ev.message,
             };
-            let frame = RpcEvent {
-                event: "job.progress".to_string(),
-                payload: serde_json::to_value(payload).unwrap_or(serde_json::Value::Null),
+            let frame = TypedRpcEvent {
+                event: "job.progress",
+                payload: &payload,
             };
             send_json_line(&event_tx, &frame);
         }))
         .await;
 
-    let ready = RpcEvent {
-        event: "daemon.ready".to_string(),
-        payload: json!({
-            "protocolVersion": protocol::PROTOCOL_VERSION,
-            "pid": std::process::id(),
-        }),
+    let ready_payload = json!({
+        "protocolVersion": protocol::PROTOCOL_VERSION,
+        "pid": std::process::id(),
+    });
+    let ready = TypedRpcEvent {
+        event: "daemon.ready",
+        payload: &ready_payload,
     };
     send_json_line(&tx, &ready);
 
