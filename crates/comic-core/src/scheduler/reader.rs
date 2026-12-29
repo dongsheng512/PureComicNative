@@ -127,9 +127,7 @@ impl Scheduler {
             .and_then(|s| comic_engines::ScaleFactor::try_from_u8(s).ok())
             .unwrap_or(comic_engines::ScaleFactor::X2);
         let noise = options.as_ref().and_then(|o| o.noise_level).unwrap_or(0);
-        // TODO(engine-tuning): 合并 engine-tuning 分支后切换为 engine.preheat_for_scale(scale, noise).await
-        let _ = scale;
-        if let Err(e) = engine.preheat(noise).await {
+        if let Err(e) = engine.preheat_for_scale(scale, noise).await {
             warn!(error = %e, "reader engine preheat failed");
         }
         Ok(())
