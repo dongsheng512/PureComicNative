@@ -8,6 +8,7 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
     let tempDir: URL
     let pageCount: Int
     var prepareCalls: [[UInt32]] = []
+    var prepareCallsBySource: [(String?, [UInt32])] = []
     var lookupCalls: [[UInt32]] = []
     var enhanceCalls: [[UInt32]] = []
     var preheatCalls: [EnhanceOptionsDto?] = []
@@ -96,6 +97,7 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
         preferOriginal: Bool
     ) async throws -> [ReaderPageFile] {
         prepareCalls.append(pageIndexes)
+        prepareCallsBySource.append((source, pageIndexes))
         if let src = source, let delay = delayBySourceNs[src], delay > 0 {
             try? await Task.sleep(nanoseconds: delay)
         }
@@ -549,5 +551,104 @@ struct ReaderViewModelTests {
         #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiNoise == 2)
         #expect(ReaderPrefsStore.loadEngineId() == "realcugan-coreml")
         #expect(ReaderPrefsStore.loadEnhanceNoise() == 2)
+    }
+
+    @Test("Switching from long book to shorter book with per-book AI pref skips stale reload")
+    func switchBookSkipsStaleAiReload() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 10)
+        let longBook = "/tmp/fake-long-\(UUID().uuidString).cbz"
+        let shortBook = "/tmp/fake-short-\(UUID().uuidString).cbz"
+        defer {
+            ReaderPrefsStore.saveBookPref(BookReaderPref(), source: longBook)
+            ReaderPrefsStore.saveBookPref(BookReaderPref(), source: shortBook)
+        }
+        ReaderPrefsStore.saveBookPref(
+            BookReaderPref(pageIndex: 0, aiEngineId: "apisr-coreml", aiScale: 4, aiNoise: 0),
+            source: shortBook
+        )
+
+        let vm = ReaderViewModel(client: fake)
+        vm.selectedEngineId = "realcugan-coreml"
+        vm.enhanceScale = 2
+        await vm.open(entry: nil, sourcePath: longBook, title: "Long", jobId: nil)
+        vm.goToPage(8)
+        let loadedLongPage = try await waitUntil {
+            await fake.prepareCallsBySource.contains { $0.0 == longBook && $0.1.contains(8) }
+        }
+        #expect(loadedLongPage)
+
+        // Opening shortBook triggers restoreBookOrGlobalAiPref while old pageIndex=8 is still set.
+        // Guarding !isApplyingAiConfig must prevent requesting page 8 for shortBook.
+        await vm.open(entry: nil, sourcePath: shortBook, title: "Short", jobId: nil)
+        try await Task.sleep(for: .milliseconds(50))
+        let requestedStalePage = await fake.prepareCallsBySource.contains {
+            $0.0 == shortBook && $0.1.contains(8)
+        }
+        #expect(!requestedStalePage)
+        #expect(vm.errorMessage == nil)
+    }
+
+    @Test("Double-spread keeps pageIndex+3 and scheduleAiSync re-decodes evicted cached enhanced pages")
+    func doubleSpreadRetainsPrefetchAndRedecodesEvicted() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 10)
+        let vm = ReaderViewModel(client: fake)
+        await vm.open(entry: nil, sourcePath: "/tmp/fake-ds-\(UUID().uuidString).cbz", title: "Spread", jobId: nil)
+        vm.setReadingMode(.double)
+        vm.coverOffset = false
+        vm.aiEnhanceOn = true
+        vm.pageIndex = 2
+
+        let enhPath = fake.tempDir.appendingPathComponent("enh_0002.png").path
+        let enhPath3 = fake.tempDir.appendingPathComponent("enh_0003.png").path
+        for idx in 2...5 {
+            vm.enhancedFiles[idx] = ReaderPageFile(
+                index: UInt32(idx),
+                name: String(format: "%03d.png", idx + 1),
+                kind: "enhanced",
+                path: fake.tempDir.appendingPathComponent(String(format: "enh_%04d.png", idx)).path
+            )
+        }
+        await vm.decodeEnhancedPages([2, 3, 4, 5])
+        // Radius 3 in double-spread must retain the entire next spread [4, 5] (pageIndex + 3 == 5).
+        #expect(vm.enhancedImages[4] != nil)
+        #expect(vm.enhancedImages[5] != nil)
+
+        // Simulate evicted enhanced bitmaps whose enhancedFiles entries are still present.
+        vm.enhancedFiles[2] = ReaderPageFile(index: 2, name: "003.png", kind: "enhanced", path: enhPath)
+        vm.enhancedFiles[3] = ReaderPageFile(index: 3, name: "004.png", kind: "enhanced", path: enhPath3)
+        vm.enhancedImages.removeValue(forKey: 2)
+        vm.enhancedImages.removeValue(forKey: 3)
+        vm.scheduleAiSync()
+
+        let redecoded = try await waitUntil {
+            vm.enhancedImages[2] != nil && vm.enhancedImages[3] != nil
+        }
+        #expect(redecoded)
+    }
+
+    @Test("Content classification samples loaded pages when resuming at a non-zero page")
+    func classificationSamplesResumedPages() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 10)
+        let vm = ReaderViewModel(client: fake)
+        await vm.open(entry: nil, sourcePath: "/tmp/fake-resume-\(UUID().uuidString).cbz", title: "Resume", jobId: nil)
+
+        // Simulate resuming at page 5 with pages 0..2 never prepared.
+        vm.originalFiles.removeAll()
+        vm.detectedContentKind = .unknown
+        vm.pageIndex = 5
+        for idx in [5, 6] {
+            vm.originalFiles[idx] = ReaderPageFile(
+                index: UInt32(idx),
+                name: String(format: "%03d.png", idx + 1),
+                kind: "original",
+                path: fake.tempDir.appendingPathComponent(String(format: "orig_%04d.png", idx)).path
+            )
+        }
+        vm.scheduleContentClassificationIfNeeded()
+        let classified = try await waitUntil {
+            vm.detectedContentKind != .unknown
+        }
+        #expect(classified)
+        #expect(vm.detectedContentKind == .monochrome)
     }
 }

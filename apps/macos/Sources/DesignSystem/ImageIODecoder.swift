@@ -154,7 +154,8 @@ public enum ImageIODecoder {
         guard width > 0, height > 0 else { return nil }
 
         // Native monochrome input: decode straight into 8-bit grayscale context.
-        if compactGrayscale && (cg.bitsPerPixel <= 8 || cg.colorSpace?.model == .monochrome) {
+        // Avoid matching `.indexed` 8-bit palette color images (GIF / palette PNG).
+        if compactGrayscale && cg.colorSpace?.model == .monochrome {
             return renderGrayscaleOwned(cg, width: width, height: height)
         }
 

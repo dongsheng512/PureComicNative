@@ -155,6 +155,56 @@ struct ReaderCanvasMathTests {
         #expect(rotated.width == 100 && rotated.height == 200)
     }
 
+    @Test("materializeOwnedCGImage preserves color for 8-bit indexed images while compacting gray indexed")
+    func materializeOwnedPreservesIndexedColor() throws {
+        func makeIndexedImage(colorTable: [UInt8]) throws -> CGImage {
+            let base = CGColorSpaceCreateDeviceRGB()
+            let indexed = try #require(
+                colorTable.withUnsafeBufferPointer { buf in
+                    CGColorSpace(
+                        indexedBaseSpace: base,
+                        last: (colorTable.count / 3) - 1,
+                        colorTable: buf.baseAddress!
+                    )
+                }
+            )
+            let w = 16, h = 16
+            let indices = [UInt8](repeating: 1, count: w * h)
+            let provider = try #require(CGDataProvider(data: Data(indices) as CFData))
+            return try #require(
+                CGImage(
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 8,
+                    bytesPerRow: w,
+                    space: indexed,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: false,
+                    intent: .defaultIntent
+                )
+            )
+        }
+
+        let colorIndexed = try makeIndexedImage(colorTable: [
+            255, 255, 255,
+            230, 40, 60
+        ])
+        let colorOut = try #require(ImageIODecoder.materializeOwnedCGImage(colorIndexed, compactGrayscale: true))
+        #expect(colorOut.bitsPerPixel > 8)
+        #expect(colorOut.colorSpace?.model != .monochrome)
+
+        let grayIndexed = try makeIndexedImage(colorTable: [
+            255, 255, 255,
+            120, 120, 120
+        ])
+        let grayOut = try #require(ImageIODecoder.materializeOwnedCGImage(grayIndexed, compactGrayscale: true))
+        #expect(grayOut.bitsPerPixel == 8)
+        #expect(grayOut.colorSpace?.model == .monochrome)
+    }
+
     @Test("clampedPanOffset zeroes when content fits and clamps symmetrically on overflow")
     func clampedPan() {
         let fit = ReaderCanvasMath.clampedPanOffset(

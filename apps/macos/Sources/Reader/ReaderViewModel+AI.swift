@@ -129,7 +129,21 @@ extension ReaderViewModel {
         guard limit > 0, !sourcePath.isEmpty else { return }
         if detectedContentKind == .color { return }
 
-        let paths = (0..<limit).compactMap { originalFiles[$0]?.path }
+        let frontPaths = (0..<limit).compactMap { originalFiles[$0]?.path }
+        let paths: [String]
+        if frontPaths.count >= limit {
+            paths = frontPaths
+        } else {
+            let frontSet = Set(0..<limit)
+            let extraKeys = originalFiles.keys
+                .filter { !frontSet.contains($0) }
+                .sorted { lhs, rhs in
+                    let dl = abs(lhs - pageIndex)
+                    let dr = abs(rhs - pageIndex)
+                    return dl == dr ? lhs < rhs : dl < dr
+                }
+            paths = frontPaths + extraKeys.prefix(limit - frontPaths.count).compactMap { originalFiles[$0]?.path }
+        }
         guard !paths.isEmpty, paths != classifiedSamplePaths else { return }
         classifiedSamplePaths = paths
 
@@ -220,14 +234,15 @@ extension ReaderViewModel {
 
     func handleAiSettingsChanged() {
         clearEnhancedCacheState()
+        guard !isApplyingAiConfig else { return }
+        guard !sourcePath.isEmpty else { return }
         let missing = visibleIndexes.filter { originalImages[$0] == nil }
         if !missing.isEmpty {
             Task { [weak self] in
                 await self?.ensurePagesLoaded(missing)
             }
         }
-        guard !isApplyingAiConfig else { return }
-        guard aiEnhanceOn, !sourcePath.isEmpty else { return }
+        guard aiEnhanceOn else { return }
         preheatCurrentEngine()
         scheduleAiSync()
     }
@@ -266,6 +281,12 @@ extension ReaderViewModel {
                currentSignature: sig,
                inFlightSignature: inFlightAiSignature
            ) {
+            let evictedVis = vis.filter { enhancedFiles[$0] != nil && enhancedImages[$0] == nil }
+            if !evictedVis.isEmpty {
+                Task { [weak self] in
+                    await self?.decodeEnhancedPages(evictedVis)
+                }
+            }
             needsAiResyncAfterInFlight = true
             return
         }
@@ -309,6 +330,12 @@ extension ReaderViewModel {
                     }
                     await self.decodeEnhancedPages(cached.map { Int($0.index) })
                 }
+            }
+
+            let evictedCached = targetIndexes.filter { self.enhancedFiles[$0] != nil && self.enhancedImages[$0] == nil }
+            if !evictedCached.isEmpty {
+                await self.decodeEnhancedPages(evictedCached)
+                guard !Task.isCancelled, self.aiGeneration == gen else { return }
             }
 
             let uncachedVisible = vis.filter { self.enhancedFiles[$0] == nil }.map { UInt32($0) }

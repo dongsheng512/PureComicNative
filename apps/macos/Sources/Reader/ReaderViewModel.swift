@@ -99,7 +99,7 @@ public final class ReaderViewModel {
                 if viewMode == .webtoon {
                     evictWebtoonDistantImages(margin: 2)
                 } else {
-                    evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+                    evictDistantImages(center: pageIndex, radius: spread == .double ? 3 : 1)
                 }
             }
         }

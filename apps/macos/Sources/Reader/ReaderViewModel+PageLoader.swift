@@ -18,7 +18,7 @@ extension ReaderViewModel {
         guard !visible.isEmpty else { return }
 
         await ensurePagesLoaded(visible)
-        evictDistantImages(center: pageIndex, radius: 1)
+        evictDistantImages(center: pageIndex, radius: spread == .double ? 3 : 1)
 
         if fitMode == .smart && viewMode == .page {
             if let content = currentContentSize {
@@ -181,7 +181,7 @@ extension ReaderViewModel {
         if viewMode == .webtoon {
             evictWebtoonDistantImages(margin: 2)
         } else {
-            evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+            evictDistantImages(center: pageIndex, radius: spread == .double ? 3 : 1)
         }
         if !work.isEmpty {
             MemoryPressureHelper.reclaimMallocPages()
@@ -312,7 +312,7 @@ extension ReaderViewModel {
         if viewMode == .webtoon {
             evictWebtoonDistantImages(margin: 2)
         } else {
-            evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+            evictDistantImages(center: pageIndex, radius: spread == .double ? 3 : 1)
         }
         if !work.isEmpty {
             MemoryPressureHelper.reclaimMallocPages()
