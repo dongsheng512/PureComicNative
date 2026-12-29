@@ -25,11 +25,17 @@ extension ReaderRootView {
 
     var aiPopover: some View {
         let draftProfile = EngineCatalog.profile(id: draftEngineId, in: vm.engines)
+        let clampedCurrentScale = Int(draftProfile.clampedScale(UInt8(clamping: vm.enhanceScale)))
+        let clampedDraftScale = Int(draftProfile.clampedScale(UInt8(clamping: draftScale)))
         let engineDirty = draftEngineId != vm.selectedEngineId
+        let scaleDirty = draftProfile.scales.count > 1 && clampedDraftScale != clampedCurrentScale
         let noiseDirty = draftProfile.supportsNoise && draftNoise != vm.enhanceNoise
-        let isDirty = engineDirty || noiseDirty
+        let isDirty = engineDirty || scaleDirty || noiseDirty
+        let activeSummary = vm.selectedProfile.scales.count > 1
+            ? "\(vm.selectedProfile.displayName) \(vm.enhanceScale)×"
+            : vm.selectedProfile.displayName
 
-        return VStack(alignment: .leading, spacing: 12) {
+        return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
                 Circle()
                     .fill(vm.aiEnhanceOn ? Color.green : Color.secondary.opacity(0.45))
@@ -37,7 +43,7 @@ extension ReaderRootView {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("AI 实时超分")
                         .font(.headline)
-                    Text(vm.aiEnhanceOn ? "已开启 · \(vm.selectedProfile.displayName)" : "未开启")
+                    Text(vm.aiEnhanceOn ? "已开启 · \(activeSummary)" : "未开启")
                         .font(.caption2)
                         .foregroundStyle(.secondary)
                 }
@@ -53,36 +59,87 @@ extension ReaderRootView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                ForEach(vm.engineProfiles) { eng in
-                    let selected = draftEngineId == eng.id
-                    Button {
-                        if eng.available {
-                            draftEngineId = eng.id
-                            if let clamped = eng.clampedNoise(Int8(draftNoise)) {
-                                draftNoise = Int(clamped)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 3) {
+                        ForEach(vm.engineProfiles) { eng in
+                            let selected = draftEngineId == eng.id
+                            Button {
+                                if eng.available {
+                                    draftEngineId = eng.id
+                                    draftScale = Int(eng.clampedScale(UInt8(clamping: draftScale)))
+                                    if let clamped = eng.clampedNoise(Int8(draftNoise)) {
+                                        draftNoise = Int(clamped)
+                                    }
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                        .font(.system(size: 13))
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                    Text(eng.displayName)
+                                        .font(.callout.weight(selected ? .semibold : .regular))
+                                    Spacer()
+                                    if !eng.available {
+                                        Text("未安装")
+                                            .font(.caption2)
+                                            .foregroundStyle(.red)
+                                    }
+                                    Text(eng.scalesLabel)
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(selected ? Color.accentColor.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                                .contentShape(Rectangle())
+                                .hoverHighlight(cornerRadius: 6)
                             }
+                            .buttonStyle(.plain)
+                            .help(eng.available ? eng.subtitle : (eng.detail.isEmpty ? "未安装" : eng.detail))
+                            .opacity(eng.available ? 1 : 0.45)
+                            .disabled(!eng.available)
                         }
-                    } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                .font(.system(size: 13))
-                                .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            Text(eng.displayName)
-                                .font(.callout.weight(selected ? .semibold : .regular))
-                            Spacer()
-                            Text("\(eng.defaultScale)×")
-                                .font(.caption2.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 5)
-                        .background(selected ? Color.accentColor.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                        .contentShape(Rectangle())
-                        .hoverHighlight(cornerRadius: 6)
                     }
-                    .buttonStyle(.plain)
-                    .opacity(eng.available ? 1 : 0.45)
-                    .disabled(!eng.available)
+                }
+                .frame(maxHeight: 210)
+            }
+
+            if draftProfile.id == "mangajanai-coreml" {
+                HStack(spacing: 6) {
+                    Image(systemName: "info.circle.fill")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Text("黑白页重建印刷网点，彩页自动护色回退")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+            }
+
+            HStack {
+                Text("放大倍率")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                if draftProfile.scales.count > 1 {
+                    Picker("倍率", selection: Binding(
+                        get: { clampedDraftScale },
+                        set: { draftScale = $0 }
+                    )) {
+                        ForEach(draftProfile.scales, id: \.self) { s in
+                            Text("\(s)×").tag(Int(s))
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(width: 120)
+                } else {
+                    Text("模型原生 \(draftProfile.defaultScale)×")
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
                 }
             }
 
@@ -124,16 +181,23 @@ extension ReaderRootView {
                 HStack(spacing: 8) {
                     Button("放弃") {
                         draftEngineId = vm.selectedEngineId
+                        draftScale = Int(vm.selectedProfile.clampedScale(UInt8(clamping: vm.enhanceScale)))
                         draftNoise = vm.enhanceNoise
                     }
                     .controlSize(.small)
                     Spacer()
                     Button(vm.aiEnhanceOn ? "应用并重新增强" : "应用并开启增强") {
-                        vm.applyAiConfig(engineId: draftEngineId, noise: draftNoise, enableIfOff: true)
+                        vm.applyAiConfig(
+                            engineId: draftEngineId,
+                            scale: clampedDraftScale,
+                            noise: draftNoise,
+                            enableIfOff: true
+                        )
                         showAiPopover = false
                     }
                     .buttonStyle(.borderedProminent)
                     .controlSize(.small)
+                    .disabled(!draftProfile.available)
                 }
                 .padding(.top, 2)
             }

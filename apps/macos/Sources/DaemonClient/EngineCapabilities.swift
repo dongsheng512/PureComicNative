@@ -25,6 +25,7 @@ public struct EngineProfile: Identifiable, Equatable, Sendable {
     public let noiseOptions: [NoiseOption]
 
     public var defaultScale: UInt8 { scales.first ?? 2 }
+    public var scalesLabel: String { scales.map { "\($0)×" }.joined(separator: "/") }
     public var supportsNoise: Bool { !noiseOptions.isEmpty }
 
     public func clampedScale(_ current: UInt8) -> UInt8 {
@@ -43,6 +44,9 @@ public struct EngineProfile: Identifiable, Equatable, Sendable {
 public enum EngineCatalog {
     public static let goldenOrder: [String] = [
         "realcugan-coreml",
+        "span-coreml",
+        "apisr-coreml",
+        "mangajanai-coreml",
         "animevideo-coreml",
         "realesrgan-coreml",
     ]
@@ -53,6 +57,12 @@ public enum EngineCatalog {
         case "", "auto", "realcugan", "realcugan-coreml", "realcugan_coreml",
              "waifu2x", "waifu2x-coreml", "waifu2x_coreml", "coreml":
             return "realcugan-coreml"
+        case "span-coreml", "span", "hfa2kspan":
+            return "span-coreml"
+        case "apisr-coreml", "apisr":
+            return "apisr-coreml"
+        case "mangajanai-coreml", "mangajanai", "manga-janai":
+            return "mangajanai-coreml"
         case "animevideo", "animevideo-coreml", "avd":
             return "animevideo-coreml"
         case "realesrgan", "realesrgan-coreml", "esrgan-coreml", "esrgan-anime":
@@ -63,9 +73,23 @@ public enum EngineCatalog {
     }
 
     public static func profiles(from rawEngines: [EngineInfo]) -> [EngineProfile] {
+        guard !rawEngines.isEmpty else {
+            return goldenOrder.map { buildProfile(id: $0, info: nil) }
+        }
         let byId = Dictionary(uniqueKeysWithValues: rawEngines.map { ($0.id, $0) })
+        let ordered = goldenOrder.compactMap { id -> EngineProfile? in
+            guard let info = byId[id] else { return nil }
+            return buildProfile(id: id, info: info)
+        }
+        let availableOnly = ordered.filter(\.available)
+        if !availableOnly.isEmpty {
+            return availableOnly
+        }
+        if !ordered.isEmpty {
+            return ordered
+        }
         return goldenOrder.map { id in
-            buildProfile(id: id, info: byId[id])
+            buildProfile(id: id, info: nil)
         }
     }
 
@@ -77,6 +101,42 @@ public enum EngineCatalog {
 
     private static func buildProfile(id: String, info: EngineInfo?) -> EngineProfile {
         switch id {
+        case "span-coreml":
+            let scales = info?.scales.isEmpty == false ? info!.scales : [2]
+            return EngineProfile(
+                id: id,
+                displayName: "SPAN 2×",
+                subtitle: "2× 极速保真 · 0.8MB ANE 亚秒出图",
+                recommended: false,
+                available: info?.available ?? true,
+                detail: info?.detail ?? "",
+                scales: scales,
+                noiseOptions: []
+            )
+        case "apisr-coreml":
+            let scales = info?.scales.isEmpty == false ? info!.scales : [2, 4]
+            return EngineProfile(
+                id: id,
+                displayName: "APISR",
+                subtitle: "2×/4× 彩漫精修 · 线条锐利无油画感",
+                recommended: false,
+                available: info?.available ?? true,
+                detail: info?.detail ?? "",
+                scales: scales,
+                noiseOptions: []
+            )
+        case "mangajanai-coreml":
+            let scales = info?.scales.isEmpty == false ? info!.scales : [2]
+            return EngineProfile(
+                id: id,
+                displayName: "MangaJaNai",
+                subtitle: "2× 黑白网点专精 · 彩页自动护色",
+                recommended: false,
+                available: info?.available ?? true,
+                detail: info?.detail ?? "",
+                scales: scales,
+                noiseOptions: []
+            )
         case "animevideo-coreml":
             let scales = info?.scales.isEmpty == false ? info!.scales : [4]
             return EngineProfile(

@@ -65,6 +65,12 @@ public final class ReaderViewModel {
             handleAiToggleChanged()
         }
     }
+    public var enhanceScale: Int {
+        didSet {
+            ReaderPrefsStore.saveEnhanceScale(enhanceScale)
+            handleAiSettingsChanged()
+        }
+    }
     public var enhanceNoise: Int {
         didSet {
             ReaderPrefsStore.saveEnhanceNoise(enhanceNoise)
@@ -112,6 +118,7 @@ public final class ReaderViewModel {
         self.displayStyle = ReaderPrefsStore.loadDisplayStyle()
         self.selectedEngineId = ReaderPrefsStore.loadEngineId()
         self.aiEnhanceOn = ReaderPrefsStore.loadAiEnhanceOn()
+        self.enhanceScale = ReaderPrefsStore.loadEnhanceScale()
         self.enhanceNoise = ReaderPrefsStore.loadEnhanceNoise()
         self.webtoonMaxWidth = ReaderPrefsStore.loadWebtoonMaxWidth()
     }
