@@ -34,6 +34,83 @@ public enum ImageIODecoder {
         return CGSize(width: width, height: height)
     }
 
+    /// Choose a JPEG DCT hardware subsample factor (1, 2, 4, or 8) that reduces decoded
+    /// pixel count for oversized images without under-shooting `targetMaxPixel`.
+    public static func recommendedSubsampleFactor(
+        naturalMaxPixel: CGFloat,
+        targetMaxPixel: CGFloat
+    ) -> Int {
+        guard naturalMaxPixel > 0, targetMaxPixel > 0 else { return 1 }
+        let ratio = naturalMaxPixel / targetMaxPixel
+        if ratio >= 7.6 { return 8 }
+        if ratio >= 3.8 { return 4 }
+        if ratio >= 1.9 { return 2 }
+        return 1
+    }
+
+    /// Decode a full-resolution reader page directly via `CGImageSourceCreateImageAtIndex`
+    /// with hardware JPEG DCT subsampling (`kCGImageSourceSubsampleFactor`) and immediate
+    /// decoding (`kCGImageSourceShouldCacheImmediately: true`).
+    ///
+    /// Avoiding `CGImageSourceCreateThumbnailAtIndex` and `CGContext.draw` on the hot
+    /// reading path bypasses macOS `ripc_DrawImage -> CGSImageDataLock` retention inside
+    /// `DefaultPurgeableMallocZone` and eliminates transient full-size BGRA context buffers.
+    /// Falls back to `CreateThumbnailAtIndex` only for EXIF-rotated images or oversized
+    /// non-JPEG inputs.
+    public static func decodePageCGImage(
+        url: URL,
+        maxPixelSize: CGFloat
+    ) -> CGImage? {
+        autoreleasepool {
+            let sourceOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: false
+            ]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+                return nil
+            }
+            let clampedMax = max(64, ceil(maxPixelSize))
+            let props = CGImageSourceCopyPropertiesAtIndex(source, 0, sourceOptions as CFDictionary) as? [CFString: Any]
+            let width = (props?[kCGImagePropertyPixelWidth] as? CGFloat) ?? 0
+            let height = (props?[kCGImagePropertyPixelHeight] as? CGFloat) ?? 0
+            let orientation = (props?[kCGImagePropertyOrientation] as? UInt32) ?? 1
+            let naturalMax = max(width, height)
+            let isJPEG = (CGImageSourceGetType(source) as String?) == UTType.jpeg.identifier
+
+            if orientation <= 1 {
+                if isJPEG {
+                    var opts: [CFString: Any] = [
+                        kCGImageSourceShouldCache: true,
+                        kCGImageSourceShouldCacheImmediately: true
+                    ]
+                    let factor = recommendedSubsampleFactor(
+                        naturalMaxPixel: naturalMax,
+                        targetMaxPixel: clampedMax
+                    )
+                    if factor > 1 {
+                        opts[kCGImageSourceSubsampleFactor] = factor
+                    }
+                    return CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary)
+                }
+                if naturalMax <= max(clampedMax * 1.6, 2800) {
+                    let opts: [CFString: Any] = [
+                        kCGImageSourceShouldCache: true,
+                        kCGImageSourceShouldCacheImmediately: true
+                    ]
+                    return CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary)
+                }
+            }
+
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCache: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: Int(clampedMax)
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+        }
+    }
+
     /// Decode a CGImage downsampled to `maxPixelSize` using Apple ImageIO.
     /// Materializes into a CoreGraphics-managed bitmap context (`CGContext(data: nil)`
     /// + `makeImage()`) to avoid both ImageIO/CoreGraphics `libcache` retention and

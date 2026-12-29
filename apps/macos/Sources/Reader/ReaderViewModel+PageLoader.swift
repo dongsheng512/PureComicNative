@@ -130,7 +130,7 @@ extension ReaderViewModel {
                         group.addTask(priority: .userInitiated) {
                             let url = URL(fileURLWithPath: item.1)
                             let size = item.2 ? ImageIODecoder.readPixelSize(url: url) : nil
-                            let cg = ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: maxPx)
+                            let cg = ImageIODecoder.decodePageCGImage(url: url, maxPixelSize: maxPx)
                             return (item.0, size, cg)
                         }
                     }
@@ -142,7 +142,7 @@ extension ReaderViewModel {
                         group.addTask(priority: .userInitiated) {
                             let url = URL(fileURLWithPath: item.1)
                             let size = item.2 ? ImageIODecoder.readPixelSize(url: url) : nil
-                            let cg = ImageIODecoder.decodeThumbnailCGImage(url: url, maxPixelSize: maxPx)
+                            let cg = ImageIODecoder.decodePageCGImage(url: url, maxPixelSize: maxPx)
                             return (item.0, size, cg)
                         }
                     }
@@ -174,6 +174,9 @@ extension ReaderViewModel {
             evictWebtoonDistantImages(margin: 2)
         } else {
             evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+        }
+        if !work.isEmpty {
+            MemoryPressureHelper.reclaimMallocPages()
         }
         if aiEnhanceOn {
             let uncachedVis = visibleIndexes.filter { enhancedFiles[$0] == nil && enhancedImages[$0] == nil }
@@ -262,7 +265,7 @@ extension ReaderViewModel {
                 for _ in 0..<min(maxConcurrent, work.count) {
                     if let item = iter.next() {
                         group.addTask(priority: .userInitiated) {
-                            let cg = ImageIODecoder.decodeThumbnailCGImage(
+                            let cg = ImageIODecoder.decodePageCGImage(
                                 url: URL(fileURLWithPath: item.1),
                                 maxPixelSize: maxPx
                             )
@@ -275,7 +278,7 @@ extension ReaderViewModel {
                     collected.append(done)
                     if let item = iter.next() {
                         group.addTask(priority: .userInitiated) {
-                            let cg = ImageIODecoder.decodeThumbnailCGImage(
+                            let cg = ImageIODecoder.decodePageCGImage(
                                 url: URL(fileURLWithPath: item.1),
                                 maxPixelSize: maxPx
                             )
@@ -302,6 +305,9 @@ extension ReaderViewModel {
             evictWebtoonDistantImages(margin: 2)
         } else {
             evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+        }
+        if !work.isEmpty {
+            MemoryPressureHelper.reclaimMallocPages()
         }
     }
 

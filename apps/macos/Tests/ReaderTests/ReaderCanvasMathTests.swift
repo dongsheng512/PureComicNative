@@ -83,6 +83,78 @@ struct ReaderCanvasMathTests {
         MemoryPressureHelper.reclaimMallocPages()
     }
 
+    @Test("recommendedSubsampleFactor picks conservative JPEG DCT factors")
+    func recommendedSubsampleFactorThresholds() {
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 0, targetMaxPixel: 1800) == 1)
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 1800, targetMaxPixel: 0) == 1)
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 2400, targetMaxPixel: 1800) == 1)
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 3400, targetMaxPixel: 1800) == 1)
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 3800, targetMaxPixel: 1800) == 2)
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 7000, targetMaxPixel: 1800) == 4)
+        #expect(ImageIODecoder.recommendedSubsampleFactor(naturalMaxPixel: 14000, targetMaxPixel: 1800) == 8)
+    }
+
+    @Test("decodePageCGImage handles upright JPEG subsampling, PNG, and EXIF orientation fallback")
+    func decodePageCGImagePaths() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-page-decode-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func makeSolidCGImage(width: Int, height: Int) -> CGImage {
+            var px = [UInt8](repeating: 200, count: width * height * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: &px, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4,
+                space: cs, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            return ctx.makeImage()!
+        }
+
+        func writeImage(
+            name: String,
+            type: String,
+            width: Int,
+            height: Int,
+            orientation: Int? = nil
+        ) throws -> URL {
+            let url = dir.appendingPathComponent(name)
+            let dest = try #require(CGImageDestinationCreateWithURL(url as CFURL, type as CFString, 1, nil))
+            var props: [CFString: Any] = [:]
+            if let orientation {
+                props[kCGImagePropertyOrientation] = orientation
+            }
+            CGImageDestinationAddImage(
+                dest,
+                makeSolidCGImage(width: width, height: height),
+                props.isEmpty ? nil : (props as CFDictionary)
+            )
+            #expect(CGImageDestinationFinalize(dest))
+            return url
+        }
+
+        let jpegURL = try writeImage(name: "upright.jpg", type: "public.jpeg", width: 800, height: 400)
+        let fullJPEG = try #require(ImageIODecoder.decodePageCGImage(url: jpegURL, maxPixelSize: 800))
+        #expect(fullJPEG.width == 800 && fullJPEG.height == 400)
+
+        let subJPEG = try #require(ImageIODecoder.decodePageCGImage(url: jpegURL, maxPixelSize: 200))
+        #expect(max(subJPEG.width, subJPEG.height) <= 400)
+
+        let pngURL = try writeImage(name: "upright.png", type: "public.png", width: 320, height: 240)
+        let decodedPNG = try #require(ImageIODecoder.decodePageCGImage(url: pngURL, maxPixelSize: 800))
+        #expect(decodedPNG.width == 320 && decodedPNG.height == 240)
+
+        let rotatedURL = try writeImage(
+            name: "rotated.jpg",
+            type: "public.jpeg",
+            width: 200,
+            height: 100,
+            orientation: 6
+        )
+        let rotated = try #require(ImageIODecoder.decodePageCGImage(url: rotatedURL, maxPixelSize: 400))
+        #expect(rotated.width == 100 && rotated.height == 200)
+    }
+
     @Test("clampedPanOffset zeroes when content fits and clamps symmetrically on overflow")
     func clampedPan() {
         let fit = ReaderCanvasMath.clampedPanOffset(

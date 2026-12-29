@@ -85,12 +85,15 @@ public enum EnhanceFormatters {
             guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
             let base64Str = String(dataUrl[dataUrl.index(after: comma)...])
             guard let data = Data(base64Encoded: base64Str) else { return nil }
-            let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
-            guard let source = CGImageSourceCreateWithData(data as CFData, opts as CFDictionary),
-                  let rawCG = CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary) else {
+            let srcOpts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            let decodeOpts: [CFString: Any] = [
+                kCGImageSourceShouldCache: true,
+                kCGImageSourceShouldCacheImmediately: true
+            ]
+            guard let source = CGImageSourceCreateWithData(data as CFData, srcOpts as CFDictionary) else {
                 return nil
             }
-            return ImageIODecoder.materializeOwnedCGImage(rawCG, compactGrayscale: false)
+            return CGImageSourceCreateImageAtIndex(source, 0, decodeOpts as CFDictionary)
         }
     }
 
