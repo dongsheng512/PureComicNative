@@ -9,9 +9,29 @@
 
 enum {
     kTensorIn = 512,
-    kTensorOverlap = 16,
-    kTensorInner = 480 /* kTensorIn - 2 * kTensorOverlap */
+    kTensorDiscard = 8,
+    kTensorUsable = 496, /* kTensorIn - 2 * kTensorDiscard */
+    kTensorBlend = 16,   /* overlap between adjacent non-snapped tiles (2x: 32px, 4x: 64px) */
+    kTensorInner = 480   /* kTensorUsable - kTensorBlend */
 };
+
+static int comic_tensor_axis_count(int dim) {
+    if (dim <= kTensorUsable) {
+        return 1;
+    }
+    return (dim - kTensorUsable + kTensorInner - 1) / kTensorInner + 1;
+}
+
+static int comic_tensor_tile_core(int idx, int count, int dim) {
+    if (count <= 1 || idx <= 0) {
+        return 0;
+    }
+    if (idx == count - 1) {
+        int snapped = dim - kTensorUsable;
+        return snapped > 0 ? snapped : 0;
+    }
+    return idx * kTensorInner;
+}
 
 @interface ComicTensorInput : NSObject <MLFeatureProvider>
 @property (nonatomic, copy) NSString *featureName;
@@ -47,7 +67,9 @@ typedef struct {
     unsigned char *p8_in[3];
     unsigned char *p8_out[3];
     float *pf_out[3];
-    int out_inner_cap;
+    int out_usable_cap;
+    unsigned char *v_overlap_buf;
+    size_t v_overlap_cap;
 } ComicTensorSlot;
 
 static ComicTensorSlot g_slots[COMIC_TENSOR_SLOT_COUNT];
@@ -111,7 +133,10 @@ static void comic_tensor_free_output_scratch(ComicTensorSlot *s) {
         free(s->pf_out[i]);
         s->pf_out[i] = NULL;
     }
-    s->out_inner_cap = 0;
+    s->out_usable_cap = 0;
+    free(s->v_overlap_buf);
+    s->v_overlap_buf = NULL;
+    s->v_overlap_cap = 0;
 }
 
 static void comic_tensor_free_input_scratch(ComicTensorSlot *s) {
@@ -180,10 +205,16 @@ static int comic_tensor_ensure_inputs(ComicTensorSlot *s, MLMultiArrayDataType w
     return 0;
 }
 
-static int comic_tensor_ensure_output_scratch(ComicTensorSlot *s, int out_inner, BOOL needFloat) {
-    if (s->out_inner_cap < out_inner) {
-        comic_tensor_free_output_scratch(s);
-        size_t plane_u8 = (size_t)out_inner * (size_t)out_inner;
+static int comic_tensor_ensure_output_scratch(ComicTensorSlot *s, int out_usable, BOOL needFloat) {
+    if (s->out_usable_cap < out_usable) {
+        for (int i = 0; i < 3; i++) {
+            free(s->p8_out[i]);
+            s->p8_out[i] = NULL;
+            free(s->pf_out[i]);
+            s->pf_out[i] = NULL;
+        }
+        s->out_usable_cap = 0;
+        size_t plane_u8 = (size_t)out_usable * (size_t)out_usable;
         for (int i = 0; i < 3; i++) {
             s->p8_out[i] = (unsigned char *)malloc(plane_u8);
             if (!s->p8_out[i]) {
@@ -191,10 +222,10 @@ static int comic_tensor_ensure_output_scratch(ComicTensorSlot *s, int out_inner,
                 return -5;
             }
         }
-        s->out_inner_cap = out_inner;
+        s->out_usable_cap = out_usable;
     }
     if (needFloat) {
-        size_t plane_f32 = (size_t)s->out_inner_cap * (size_t)s->out_inner_cap * sizeof(float);
+        size_t plane_f32 = (size_t)s->out_usable_cap * (size_t)s->out_usable_cap * sizeof(float);
         for (int i = 0; i < 3; i++) {
             if (!s->pf_out[i]) {
                 s->pf_out[i] = (float *)malloc(plane_f32);
@@ -203,6 +234,21 @@ static int comic_tensor_ensure_output_scratch(ComicTensorSlot *s, int out_inner,
                 }
             }
         }
+    }
+    return 0;
+}
+
+static int comic_tensor_ensure_v_overlap(ComicTensorSlot *s, size_t need_bytes) {
+    if (need_bytes == 0) {
+        return 0;
+    }
+    if (s->v_overlap_cap < need_bytes) {
+        unsigned char *nb = (unsigned char *)realloc(s->v_overlap_buf, need_bytes);
+        if (!nb) {
+            return -5;
+        }
+        s->v_overlap_buf = nb;
+        s->v_overlap_cap = need_bytes;
     }
     return 0;
 }
@@ -305,7 +351,7 @@ void comic_tensor_coreml_unload(int slot) {
     comic_tensor_ensure_slots();
     ComicTensorSlot *s = &g_slots[slot];
     [s->lock lock];
-    BOOL hadModel = (s->model != nil || s->in0 != nil || s->out_inner_cap > 0);
+    BOOL hadModel = (s->model != nil || s->in0 != nil || s->out_usable_cap > 0 || s->v_overlap_buf != NULL);
     comic_tensor_unload_locked(s);
     [s->lock unlock];
     if (hadModel) {
@@ -319,7 +365,7 @@ void comic_tensor_coreml_unload_all(void) {
     for (int i = 0; i < COMIC_TENSOR_SLOT_COUNT; i++) {
         ComicTensorSlot *s = &g_slots[i];
         [s->lock lock];
-        if (s->model != nil || s->in0 != nil || s->out_inner_cap > 0) {
+        if (s->model != nil || s->in0 != nil || s->out_usable_cap > 0 || s->v_overlap_buf != NULL) {
             any = YES;
         }
         comic_tensor_unload_locked(s);
@@ -481,7 +527,12 @@ static int comic_tensor_write_tile_out(
     int ow,
     int oh,
     int dx0,
-    int dy0
+    int dy0,
+    int wx0,
+    int wx1,
+    int wy0,
+    int wy1,
+    int h_blend_w
 ) {
     if (!res || !res.dataPointer) {
         return -7;
@@ -494,8 +545,8 @@ static int comic_tensor_write_tile_out(
         return -7;
     }
     const int out_full = kTensorIn * scale;
-    const int out_pad = kTensorOverlap * scale;
-    const int out_inner = kTensorInner * scale;
+    const int out_discard = kTensorDiscard * scale;
+    const int out_usable = kTensorUsable * scale;
     const NSInteger expect_c = 3;
     NSInteger c_dim, h_dim, w_dim, sc, sh, sw;
     if (nd >= 4) {
@@ -520,33 +571,40 @@ static int comic_tensor_write_tile_out(
     if (sc <= 0 || sh <= 0 || max_idx < 0 || res.count <= max_idx) {
         return -7;
     }
-    int copy_w = ow - dx0;
-    if (copy_w > out_inner) {
-        copy_w = out_inner;
-    }
-    int copy_h = oh - dy0;
-    if (copy_h > out_inner) {
-        copy_h = out_inner;
-    }
+    const int local_x0 = wx0 - dx0;
+    const int local_y0 = wy0 - dy0;
+    const int copy_w = wx1 - wx0;
+    const int copy_h = wy1 - wy0;
     if (copy_w <= 0 || copy_h <= 0) {
         return 0;
     }
+    if (local_x0 < 0 || local_y0 < 0 || local_x0 + copy_w > out_usable || local_y0 + copy_h > out_usable) {
+        return -7;
+    }
+    if (wx0 < 0 || wy0 < 0 || wx1 > ow || wy1 > oh) {
+        return -7;
+    }
+    if (h_blend_w < 0) {
+        h_blend_w = 0;
+    } else if (h_blend_w > copy_w) {
+        h_blend_w = copy_w;
+    }
 
     BOOL isFp16 = (res.dataType == MLMultiArrayDataTypeFloat16);
-    if (comic_tensor_ensure_output_scratch(s, out_inner, isFp16) != 0) {
+    if (comic_tensor_ensure_output_scratch(s, out_usable, isFp16) != 0) {
         return -5;
     }
 
-    const size_t plane_stride_bytes = (size_t)out_inner;
+    const size_t plane_stride_bytes = (size_t)out_usable;
     vImage_Buffer r8 = { .data = s->p8_out[0], .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)copy_w, .rowBytes = plane_stride_bytes };
     vImage_Buffer g8 = { .data = s->p8_out[1], .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)copy_w, .rowBytes = plane_stride_bytes };
     vImage_Buffer b8 = { .data = s->p8_out[2], .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)copy_w, .rowBytes = plane_stride_bytes };
 
-    const NSInteger crop_off = (NSInteger)out_pad * sh + (NSInteger)out_pad;
+    const NSInteger crop_off = (NSInteger)(out_discard + local_y0) * sh + (NSInteger)(out_discard + local_x0);
     if (isFp16) {
         uint16_t *base = (uint16_t *)res.dataPointer;
         const size_t src_row_bytes = (size_t)sh * sizeof(uint16_t);
-        const size_t f32_row_bytes = (size_t)out_inner * sizeof(float);
+        const size_t f32_row_bytes = (size_t)out_usable * sizeof(float);
         vImage_Buffer hr = { .data = base + 0 * sc + crop_off, .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)copy_w, .rowBytes = src_row_bytes };
         vImage_Buffer hg = { .data = base + 1 * sc + crop_off, .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)copy_w, .rowBytes = src_row_bytes };
         vImage_Buffer hb = { .data = base + 2 * sc + crop_off, .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)copy_w, .rowBytes = src_row_bytes };
@@ -570,13 +628,40 @@ static int comic_tensor_write_tile_out(
         vImageConvert_PlanarFtoPlanar8(&pb, &b8, 1.0f, 0.0f, kvImageNoFlags);
     }
 
-    vImage_Buffer dst = {
-        .data = out_rgb + ((size_t)dy0 * (size_t)ow + (size_t)dx0) * 3,
-        .height = (vImagePixelCount)copy_h,
-        .width = (vImagePixelCount)copy_w,
-        .rowBytes = (size_t)ow * 3
-    };
-    vImageConvert_Planar8toRGB888(&r8, &g8, &b8, &dst, kvImageNoFlags);
+    if (h_blend_w > 0) {
+        const int denom = 2 * h_blend_w;
+        const unsigned char *sr_plane = s->p8_out[0];
+        const unsigned char *sg_plane = s->p8_out[1];
+        const unsigned char *sb_plane = s->p8_out[2];
+        for (int r = 0; r < copy_h; r++) {
+            const unsigned char *sr = sr_plane + (size_t)r * plane_stride_bytes;
+            const unsigned char *sg = sg_plane + (size_t)r * plane_stride_bytes;
+            const unsigned char *sb = sb_plane + (size_t)r * plane_stride_bytes;
+            unsigned char *dst = out_rgb + ((size_t)(wy0 + r) * (size_t)ow + (size_t)wx0) * 3;
+            for (int k = 0; k < h_blend_w; k++) {
+                const int w_new = 2 * k + 1;
+                const int w_old = denom - w_new;
+                dst[0] = (unsigned char)((dst[0] * w_old + sr[k] * w_new + h_blend_w) / denom);
+                dst[1] = (unsigned char)((dst[1] * w_old + sg[k] * w_new + h_blend_w) / denom);
+                dst[2] = (unsigned char)((dst[2] * w_old + sb[k] * w_new + h_blend_w) / denom);
+                dst += 3;
+            }
+        }
+    }
+
+    const int solid_w = copy_w - h_blend_w;
+    if (solid_w > 0) {
+        vImage_Buffer sr = { .data = s->p8_out[0] + h_blend_w, .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)solid_w, .rowBytes = plane_stride_bytes };
+        vImage_Buffer sg = { .data = s->p8_out[1] + h_blend_w, .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)solid_w, .rowBytes = plane_stride_bytes };
+        vImage_Buffer sb = { .data = s->p8_out[2] + h_blend_w, .height = (vImagePixelCount)copy_h, .width = (vImagePixelCount)solid_w, .rowBytes = plane_stride_bytes };
+        vImage_Buffer dst = {
+            .data = out_rgb + ((size_t)wy0 * (size_t)ow + (size_t)(wx0 + h_blend_w)) * 3,
+            .height = (vImagePixelCount)copy_h,
+            .width = (vImagePixelCount)solid_w,
+            .rowBytes = (size_t)ow * 3
+        };
+        vImageConvert_Planar8toRGB888(&sr, &sg, &sb, &dst, kvImageNoFlags);
+    }
     return 0;
 }
 
@@ -597,7 +682,70 @@ static MLMultiArray *comic_tensor_extract_output(id<MLFeatureProvider> pred, NSS
     return nil;
 }
 
-int comic_tensor_coreml_enhance_rgb(
+static void comic_tensor_blend_v_overlap(
+    const unsigned char *prev_rows,
+    unsigned char *out_rgb,
+    int ow,
+    int by0,
+    int bh
+) {
+    if (!prev_rows || bh <= 0) {
+        return;
+    }
+    const size_t row_bytes = (size_t)ow * 3;
+    const int denom = 2 * bh;
+    for (int r = 0; r < bh; r++) {
+        const int w_new = 2 * r + 1;
+        const int w_old = denom - w_new;
+        const unsigned char *old_row = prev_rows + (size_t)r * row_bytes;
+        unsigned char *dst_row = out_rgb + (size_t)(by0 + r) * row_bytes;
+        for (size_t c = 0; c < row_bytes; c++) {
+            dst_row[c] = (unsigned char)((old_row[c] * w_old + dst_row[c] * w_new + bh) / denom);
+        }
+    }
+}
+
+static void comic_tensor_row_v_range(
+    int ty,
+    int ny,
+    int height,
+    int scale,
+    int oh,
+    int blend_overlap,
+    int *out_dy0,
+    int *out_wy0,
+    int *out_wy1,
+    int *out_v_blend_h
+) {
+    const int out_usable = kTensorUsable * scale;
+    const int out_blend = kTensorBlend * scale;
+    const int core_y = comic_tensor_tile_core(ty, ny, height);
+    const int dy0 = core_y * scale;
+    const int wy1 = (dy0 + out_usable < oh) ? (dy0 + out_usable) : oh;
+    int wy0 = 0;
+    int v_blend_h = 0;
+    if (ty > 0) {
+        const int prev_core_y = comic_tensor_tile_core(ty - 1, ny, height);
+        const int prev_end_y = (prev_core_y + kTensorUsable) * scale;
+        const int mid_y = (prev_end_y + dy0) / 2;
+        if (blend_overlap) {
+            const int overlap_y = prev_end_y - dy0;
+            v_blend_h = (overlap_y < out_blend) ? overlap_y : out_blend;
+            if (v_blend_h < 0) {
+                v_blend_h = 0;
+            }
+            wy0 = mid_y - v_blend_h / 2;
+        } else {
+            wy0 = mid_y;
+        }
+    }
+    *out_dy0 = dy0;
+    *out_wy0 = wy0;
+    *out_wy1 = wy1;
+    *out_v_blend_h = v_blend_h;
+}
+
+int comic_tensor_coreml_enhance_rgb_ex(
     int slot,
     int scale,
     const unsigned char *rgb,
@@ -607,7 +755,8 @@ int comic_tensor_coreml_enhance_rgb(
     int out_cap,
     int *out_w,
     int *out_h,
-    const int *cancel_flag
+    const int *cancel_flag,
+    int blend_overlap
 ) {
     if (slot < 0 || slot >= COMIC_TENSOR_SLOT_COUNT) {
         return -1;
@@ -651,13 +800,16 @@ int comic_tensor_coreml_enhance_rgb(
 
     int rc = 0;
     @autoreleasepool {
-        const int nx = (width + kTensorInner - 1) / kTensorInner;
-        const int ny = (height + kTensorInner - 1) / kTensorInner;
+        const int nx = comic_tensor_axis_count(width);
+        const int ny = comic_tensor_axis_count(height);
         const int ntiles = nx * ny;
         if (ntiles <= 0) {
             [s->lock unlock];
             return -1;
         }
+        const int out_usable = kTensorUsable * scale;
+        const int out_blend = kTensorBlend * scale;
+        const size_t row_bytes = (size_t)ow * 3;
 
         /* Ping-pong input fill / prediction overlap, matching realcugan_coreml.m. */
         int fill_rc = comic_tensor_fill_tile(
@@ -666,8 +818,8 @@ int comic_tensor_coreml_enhance_rgb(
             rgb,
             width,
             height,
-            -kTensorOverlap,
-            -kTensorOverlap
+            comic_tensor_tile_core(0, nx, width) - kTensorDiscard,
+            comic_tensor_tile_core(0, ny, height) - kTensorDiscard
         );
         if (fill_rc != 0) {
             [s->lock unlock];
@@ -688,6 +840,12 @@ int comic_tensor_coreml_enhance_rgb(
             });
         }
 
+        int cur_dy0 = 0;
+        int cur_wy0 = 0;
+        int cur_wy1 = 0;
+        int cur_v_blend_h = 0;
+        int saved_row_ty = -1;
+
         for (int t = 0; t < ntiles; t++) {
             if (comic_tensor_cancelled(cancel_flag)) {
                 dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
@@ -704,8 +862,8 @@ int comic_tensor_coreml_enhance_rgb(
                     rgb,
                     width,
                     height,
-                    ntx * kTensorInner - kTensorOverlap,
-                    nty * kTensorInner - kTensorOverlap
+                    comic_tensor_tile_core(ntx, nx, width) - kTensorDiscard,
+                    comic_tensor_tile_core(nty, ny, height) - kTensorDiscard
                 );
                 if (nrc != 0) {
                     dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
@@ -745,6 +903,52 @@ int comic_tensor_coreml_enhance_rgb(
                 break;
             }
 
+            if (tx == 0) {
+                comic_tensor_row_v_range(
+                    ty, ny, height, scale, oh, blend_overlap,
+                    &cur_dy0, &cur_wy0, &cur_wy1, &cur_v_blend_h
+                );
+                if (blend_overlap && ty > 0 && cur_v_blend_h > 0) {
+                    const size_t save_bytes = (size_t)cur_v_blend_h * row_bytes;
+                    if (comic_tensor_ensure_v_overlap(s, save_bytes) != 0) {
+                        if (kicked) {
+                            dispatch_semaphore_wait(sem, DISPATCH_TIME_FOREVER);
+                        }
+                        rc = -5;
+                        break;
+                    }
+                    memcpy(
+                        s->v_overlap_buf,
+                        out_rgb + (size_t)cur_wy0 * row_bytes,
+                        save_bytes
+                    );
+                    saved_row_ty = ty;
+                } else {
+                    saved_row_ty = -1;
+                }
+            }
+
+            const int core_x = comic_tensor_tile_core(tx, nx, width);
+            const int dx0 = core_x * scale;
+            const int wx1 = (dx0 + out_usable < ow) ? (dx0 + out_usable) : ow;
+            int wx0 = 0;
+            int h_blend_w = 0;
+            if (tx > 0) {
+                const int prev_core_x = comic_tensor_tile_core(tx - 1, nx, width);
+                const int prev_end_x = (prev_core_x + kTensorUsable) * scale;
+                const int mid_x = (prev_end_x + dx0) / 2;
+                if (blend_overlap) {
+                    const int overlap_x = prev_end_x - dx0;
+                    h_blend_w = (overlap_x < out_blend) ? overlap_x : out_blend;
+                    if (h_blend_w < 0) {
+                        h_blend_w = 0;
+                    }
+                    wx0 = mid_x - h_blend_w / 2;
+                } else {
+                    wx0 = mid_x;
+                }
+            }
+
             MLMultiArray *outArr = comic_tensor_extract_output(done, outName);
             int wrc = comic_tensor_write_tile_out(
                 s,
@@ -753,8 +957,13 @@ int comic_tensor_coreml_enhance_rgb(
                 out_rgb,
                 ow,
                 oh,
-                tx * kTensorInner * scale,
-                ty * kTensorInner * scale
+                dx0,
+                cur_dy0,
+                wx0,
+                wx1,
+                cur_wy0,
+                cur_wy1,
+                h_blend_w
             );
             if (wrc != 0) {
                 if (kicked) {
@@ -763,8 +972,35 @@ int comic_tensor_coreml_enhance_rgb(
                 rc = wrc;
                 break;
             }
+
+            if (tx == nx - 1 && saved_row_ty == ty && cur_v_blend_h > 0) {
+                comic_tensor_blend_v_overlap(
+                    s->v_overlap_buf,
+                    out_rgb,
+                    ow,
+                    cur_wy0,
+                    cur_v_blend_h
+                );
+            }
         }
     }
     [s->lock unlock];
     return rc;
+}
+
+int comic_tensor_coreml_enhance_rgb(
+    int slot,
+    int scale,
+    const unsigned char *rgb,
+    int width,
+    int height,
+    unsigned char *out_rgb,
+    int out_cap,
+    int *out_w,
+    int *out_h,
+    const int *cancel_flag
+) {
+    return comic_tensor_coreml_enhance_rgb_ex(
+        slot, scale, rgb, width, height, out_rgb, out_cap, out_w, out_h, cancel_flag, 1
+    );
 }

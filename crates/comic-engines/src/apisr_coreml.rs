@@ -2,10 +2,11 @@
 //! Selects the requested scale model dynamically and falls back to the installed
 //! scale if only one of 2× / 4× is present.
 
+use crate::coreml_runner::InferContext;
 use crate::tensor_coreml::{self, SLOT_APISR_2X, SLOT_APISR_4X};
 use crate::{
     resolve_apisr_coreml_model_for_scale, EngineAvailability, EngineError, EngineKind,
-    EngineStatus, EnhanceBatchRequest, EnhanceBatchResult, GpuInfo, UpscaleEngine,
+    EngineStatus, EnhanceBatchRequest, EnhanceBatchResult, GpuInfo, ScaleFactor, UpscaleEngine,
 };
 use async_trait::async_trait;
 use image::RgbImage;
@@ -64,12 +65,20 @@ fn slot_for_scale(scale: u8) -> i32 {
     }
 }
 
-fn infer_rgb_2x(rgb: &RgbImage, cancel: &CancellationToken) -> Result<RgbImage, EngineError> {
-    tensor_coreml::enhance_rgb(SLOT_APISR_2X, 2, "APISR 2x", rgb, cancel)
+fn infer_rgb_2x(
+    rgb: &RgbImage,
+    ctx: InferContext,
+    cancel: &CancellationToken,
+) -> Result<RgbImage, EngineError> {
+    tensor_coreml::enhance_rgb(SLOT_APISR_2X, 2, "APISR 2x", rgb, ctx.blend, cancel)
 }
 
-fn infer_rgb_4x(rgb: &RgbImage, cancel: &CancellationToken) -> Result<RgbImage, EngineError> {
-    tensor_coreml::enhance_rgb(SLOT_APISR_4X, 4, "APISR 4x", rgb, cancel)
+fn infer_rgb_4x(
+    rgb: &RgbImage,
+    ctx: InferContext,
+    cancel: &CancellationToken,
+) -> Result<RgbImage, EngineError> {
+    tensor_coreml::enhance_rgb(SLOT_APISR_4X, 4, "APISR 4x", rgb, ctx.blend, cancel)
 }
 
 #[derive(Clone)]
@@ -159,13 +168,17 @@ impl UpscaleEngine for ApisrCoreMlEngine {
     }
 
     async fn preheat(&self, _noise: i8) -> Result<(), EngineError> {
-        let (scale, path) = self.resolve_for_request(2);
+        self.preheat_for_scale(ScaleFactor::X2, _noise).await
+    }
+
+    async fn preheat_for_scale(&self, scale: ScaleFactor, _noise: i8) -> Result<(), EngineError> {
+        let (resolved_scale, path) = self.resolve_for_request(scale.as_u8());
         crate::preheat_coreml(
             &COREML_BATCH_LOCK,
             &COREML_POISONED,
             MODEL_LOAD_TIMEOUT,
             LABEL,
-            move || Self::load_resolved(scale, &path),
+            move || Self::load_resolved(resolved_scale, &path),
         )
         .await
     }
@@ -188,12 +201,15 @@ impl UpscaleEngine for ApisrCoreMlEngine {
                 "apisr-coreml requested scale not installed; falling back"
             );
         }
-        let infer_fn: fn(&RgbImage, &CancellationToken) -> Result<RgbImage, EngineError> =
-            if effective_scale == 4 {
-                infer_rgb_4x
-            } else {
-                infer_rgb_2x
-            };
+        let infer_fn: fn(
+            &RgbImage,
+            InferContext,
+            &CancellationToken,
+        ) -> Result<RgbImage, EngineError> = if effective_scale == 4 {
+            infer_rgb_4x
+        } else {
+            infer_rgb_2x
+        };
         crate::coreml_runner::run_coreml_batch(
             LABEL,
             &COREML_BATCH_LOCK,
@@ -283,6 +299,7 @@ mod tests {
                 96,
                 0,
                 false,
+                true,
                 &CancellationToken::new(),
                 infer_rgb_2x,
             )
@@ -304,6 +321,7 @@ mod tests {
                 96,
                 0,
                 false,
+                true,
                 &CancellationToken::new(),
                 infer_rgb_4x,
             )

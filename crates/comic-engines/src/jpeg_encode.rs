@@ -228,6 +228,127 @@ pub fn is_gray_rgb(rgb: &[u8], width: u32, height: u32) -> bool {
     mean_de_from_gray(rgb, width, height) < COLOR_DE_MIN
 }
 
+/// 判定 RGB8 图像是否为黑白或单色微偏色（如泛黄老漫扫图）漫画页，供 MangaJaNai 路由使用。
+///
+/// 与 `is_gray_rgb`（JPEG 单通道灰度编码用，保持严格）不同：
+/// - 严格灰阶直接复用 `is_gray_rgb` 返回 `true`；
+/// - 均匀抽样 ~4096 像素：
+///   1) 高饱和真实彩色像素占比 >= 0.5%（或跨多色相象限出现高色差像素）判彩页；
+///   2) 有色像素的色偏向量 `(r - g, b - g)` 方向分散（例如红/蓝双色高亮页）判彩页；
+///   3) 单色色偏过强（如整页高饱和红/蓝插页）判彩页，保留轻/中度泛黄老漫扫图返回 `true`。
+pub fn is_monochrome_or_tinted_manga(rgb: &[u8], width: u32, height: u32) -> bool {
+    if is_gray_rgb(rgb, width, height) {
+        return true;
+    }
+    let pixels = rgb.as_chunks::<3>().0;
+    if pixels.is_empty() {
+        return true;
+    }
+    let step = (pixels.len() / 4096).max(1);
+    let mut sampled = 0usize;
+    let mut vivid = 0usize;
+    let mut tinted = 0usize;
+    let mut sum_rg = 0.0f64;
+    let mut sum_bg = 0.0f64;
+    let mut sum_sat = 0.0f64;
+    let mut unit_rg = 0.0f64;
+    let mut unit_bg = 0.0f64;
+    // 0: (rg>0, bg<=0) 黄/橙/红, 1: (rg>0, bg>0) 品红,
+    // 2: (rg<=0, bg>0) 蓝/青, 3: (rg<=0, bg<=0) 绿
+    let mut quad = [0usize; 4];
+    let mut high_chroma_quad = [0usize; 4];
+
+    let mut idx = 0usize;
+    while idx < pixels.len() {
+        let p = pixels[idx];
+        let r = p[0];
+        let g = p[1];
+        let b = p[2];
+        let hi = r.max(g).max(b);
+        let lo = r.min(g).min(b);
+        let chroma = hi - lo;
+        if chroma > 16 {
+            let rg = r as f64 - g as f64;
+            let bg = b as f64 - g as f64;
+            let norm = rg.hypot(bg);
+            let sat = if hi > 0 {
+                chroma as f64 / hi as f64
+            } else {
+                0.0
+            };
+            let q = match (rg > 0.0, bg > 0.0) {
+                (true, false) => 0,
+                (true, true) => 1,
+                (false, true) => 2,
+                (false, false) => 3,
+            };
+            if (chroma > 48 && sat > 0.25) || (chroma > 36 && sat > 0.40) {
+                vivid += 1;
+            }
+            if chroma > 40 && sat > 0.22 {
+                high_chroma_quad[q] += 1;
+            }
+            tinted += 1;
+            sum_rg += rg;
+            sum_bg += bg;
+            sum_sat += sat;
+            if norm > 0.0 {
+                unit_rg += rg / norm;
+                unit_bg += bg / norm;
+            }
+            quad[q] += 1;
+        }
+        sampled += 1;
+        idx += step;
+    }
+
+    if sampled == 0 {
+        return true;
+    }
+    // 1. 显著高饱和彩色像素占比 >= 0.5%（且至少 4 个采样点）→ 彩页
+    if vivid >= 4 && vivid * 200 >= sampled {
+        return false;
+    }
+    // 2. 跨色相象限出现明显高色差像素（例如白底或泛黄底上的红/蓝双色高亮）→ 彩页
+    let active_high_quads = high_chroma_quad.iter().filter(|&&c| c >= 2).count();
+    if active_high_quads >= 2 {
+        return false;
+    }
+    // 3. 极少数轻微杂色（JPEG 边缘色噪）→ 单色漫
+    if tinted < 8 {
+        return true;
+    }
+    // 4. 色偏方向一致性检验：泛黄扫图所有纸张像素色偏高度同向（resultant ≈ 1.0），
+    //    多色/低饱和双色高亮页方向分散（resultant 显著下降）→ 彩页
+    let t = tinted as f64;
+    let resultant = (unit_rg / t).hypot(unit_bg / t);
+    if resultant < 0.85 {
+        return false;
+    }
+    let max_q = quad.iter().copied().max().unwrap_or(0);
+    let num_max = quad.iter().filter(|&&c| c == max_q).count();
+    let runner_up = if num_max >= 2 {
+        max_q
+    } else {
+        quad.iter()
+            .copied()
+            .filter(|&c| c != max_q)
+            .max()
+            .unwrap_or(0)
+    };
+    if runner_up >= 4 && runner_up * 20 >= tinted {
+        return false;
+    }
+    // 5. 单色色偏强度上限：过滤整页纯红/纯蓝等强单色插页，保留轻/中度泛黄扫图
+    let mean_rg = sum_rg / t;
+    let mean_bg = sum_bg / t;
+    let mean_sat = sum_sat / t;
+    if mean_sat > 0.28 || mean_rg.hypot(mean_bg) > 55.0 {
+        return false;
+    }
+    true
+}
+
 /// 将 RGB8 图像原地去色度为 Rec.601 灰阶（R=G=B=Y），用于抑制 AI 模型在黑白漫画上产生的伪色。
 pub fn desaturate_rgb_inplace(rgb: &mut [u8]) {
     for p in rgb.as_chunks_mut::<3>().0 {
@@ -595,5 +716,82 @@ mod tests {
             jpeg_frame(&gray_as_color).unwrap().sampling,
             vec![(2, 2), (1, 1), (1, 1)]
         );
+    }
+
+    #[test]
+    fn monochrome_or_tinted_manga_classifies_four_scenarios() {
+        // 1. 严格灰阶 → true
+        let mut gray = Vec::with_capacity(128 * 128 * 3);
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let v = if ((x / 4) + (y / 4)) % 2 == 0 {
+                    235
+                } else {
+                    40
+                };
+                gray.extend_from_slice(&[v, v, v]);
+            }
+        }
+        assert!(is_monochrome_or_tinted_manga(&gray, 128, 128));
+
+        // 2. 泛黄老漫扫图（底色 [245,238,222] + 墨色 [35,33,30]）→ true
+        let mut yellowed = Vec::with_capacity(128 * 128 * 3);
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let px = if (x + y) % 13 < 3 {
+                    [35u8, 33, 30]
+                } else {
+                    let jitter = ((x * 7 + y * 3) % 5) as u8;
+                    [245 - jitter, 238 - jitter, 222 - jitter]
+                };
+                yellowed.extend_from_slice(&px);
+            }
+        }
+        assert!(is_monochrome_or_tinted_manga(&yellowed, 128, 128));
+
+        // 3. 彩页（高饱和渐变）→ false
+        let mut color = Vec::with_capacity(128 * 128 * 3);
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                color.extend_from_slice(&[(x * 2) as u8, 120, (y * 2) as u8]);
+            }
+        }
+        assert!(!is_monochrome_or_tinted_manga(&color, 128, 128));
+
+        // 4. 含红/蓝双色高亮的泛黄页（小面积双色高亮）→ false
+        let mut dual = yellowed.clone();
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let i = ((y * 128 + x) * 3) as usize;
+                if (10..22).contains(&x) && (10..22).contains(&y) {
+                    dual[i] = 220;
+                    dual[i + 1] = 45;
+                    dual[i + 2] = 45;
+                } else if (90..102).contains(&x) && (90..102).contains(&y) {
+                    dual[i] = 45;
+                    dual[i + 1] = 75;
+                    dual[i + 2] = 220;
+                }
+            }
+        }
+        assert!(!is_monochrome_or_tinted_manga(&dual, 128, 128));
+
+        // 5. 低饱和红/蓝双色高亮白底页 → false
+        let mut muted_dual = solid(128, 128, [245, 245, 245]);
+        for y in 0..128u32 {
+            for x in 0..128u32 {
+                let i = ((y * 128 + x) * 3) as usize;
+                if x < 24 && y < 48 {
+                    muted_dual[i] = 235;
+                    muted_dual[i + 1] = 205;
+                    muted_dual[i + 2] = 205;
+                } else if x >= 104 && y >= 80 {
+                    muted_dual[i] = 205;
+                    muted_dual[i + 1] = 215;
+                    muted_dual[i + 2] = 235;
+                }
+            }
+        }
+        assert!(!is_monochrome_or_tinted_manga(&muted_dual, 128, 128));
     }
 }

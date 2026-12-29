@@ -167,6 +167,14 @@ pub(crate) fn infer_rgb(
     RgbImage::from_raw(ow, oh, out_buf).ok_or_else(|| EngineError::Image("无法组装输出".into()))
 }
 
+fn infer_rgb_ctx(
+    rgb: &RgbImage,
+    _ctx: crate::coreml_runner::InferContext,
+    cancel: &CancellationToken,
+) -> Result<RgbImage, EngineError> {
+    infer_rgb(rgb, cancel)
+}
+
 #[cfg(test)]
 fn run_file(
     input: &std::path::Path,
@@ -185,8 +193,9 @@ fn run_file(
         quality,
         max_side,
         false,
+        true,
         cancel,
-        infer_rgb,
+        infer_rgb_ctx,
     )
 }
 
@@ -282,7 +291,7 @@ impl UpscaleEngine for RealCuganCoreMlEngine {
             req,
             cancel,
             move |noise| engine.load_for_noise(noise),
-            infer_rgb,
+            infer_rgb_ctx,
         )
         .await
     }

@@ -144,12 +144,12 @@ impl EngineHub {
     }
 
     pub fn default_kind(&self) -> EngineKind {
-        if self.realcugan_coreml.is_some() {
+        if self.apisr_coreml.is_some() {
+            EngineKind::ApisrCoreMl
+        } else if self.realcugan_coreml.is_some() {
             EngineKind::RealCuganCoreMl
         } else if self.span_coreml.is_some() {
             EngineKind::SpanCoreMl
-        } else if self.apisr_coreml.is_some() {
-            EngineKind::ApisrCoreMl
         } else if self.waifu2x_coreml.is_some() {
             EngineKind::Waifu2xCoreMl
         } else if self.realesrgan_coreml.is_some() {
@@ -159,7 +159,7 @@ impl EngineHub {
         } else if self.mangajanai_coreml.is_some() {
             EngineKind::MangaJanaiCoreMl
         } else {
-            EngineKind::RealCuganCoreMl
+            EngineKind::ApisrCoreMl
         }
     }
 
@@ -448,6 +448,7 @@ mod tests {
     #[test]
     fn default_kind_preserves_priority_order() {
         let mut hub = empty_hub();
+        assert_eq!(hub.default_kind(), EngineKind::ApisrCoreMl);
         hub.mangajanai_coreml = Some(Arc::new(MangaJanaiCoreMlEngine::new(PathBuf::from("m"))));
         assert_eq!(hub.default_kind(), EngineKind::MangaJanaiCoreMl);
         hub.animevideo_coreml = Some(Arc::new(AnimeVideoCoreMlEngine::new(PathBuf::from("a"))));
@@ -456,12 +457,12 @@ mod tests {
         assert_eq!(hub.default_kind(), EngineKind::RealEsrganCoreMl);
         hub.waifu2x_coreml = Some(Arc::new(Waifu2xCoreMlEngine::new(PathBuf::from("c"))));
         assert_eq!(hub.default_kind(), EngineKind::Waifu2xCoreMl);
-        hub.apisr_coreml = Some(Arc::new(ApisrCoreMlEngine::new(PathBuf::from("p"))));
-        assert_eq!(hub.default_kind(), EngineKind::ApisrCoreMl);
         hub.span_coreml = Some(Arc::new(SpanCoreMlEngine::new(PathBuf::from("s"))));
         assert_eq!(hub.default_kind(), EngineKind::SpanCoreMl);
         hub.realcugan_coreml = Some(Arc::new(RealCuganCoreMlEngine::new(PathBuf::from("d"))));
         assert_eq!(hub.default_kind(), EngineKind::RealCuganCoreMl);
+        hub.apisr_coreml = Some(Arc::new(ApisrCoreMlEngine::new(PathBuf::from("p"))));
+        assert_eq!(hub.default_kind(), EngineKind::ApisrCoreMl);
     }
 
     #[test]
