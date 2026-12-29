@@ -1,3 +1,4 @@
+import AppKit
 import DaemonClient
 import Enhance
 import Foundation
@@ -202,6 +203,22 @@ struct EnhanceFormattersTests {
         #expect(vm.selectedEngineId == "realcugan-coreml")
         #expect(vm.scale == 2)
         #expect(vm.noiseLevel == 2)
+    }
+
+    @MainActor
+    @Test("EnhanceViewModel.clearPreviewMedia releases bitmaps while preserving studio config")
+    func clearPreviewMediaPreservesConfig() {
+        let vm = EnhanceViewModel(client: DaemonClient(allowMock: true))
+        vm.sourcePath = "/tmp/comic.cbz"
+        vm.selectedEngineId = "span-coreml"
+        vm.beforeImage = NSImage(size: NSSize(width: 10, height: 10))
+        vm.afterImage = NSImage(size: NSSize(width: 20, height: 20))
+        vm.clearPreviewMedia()
+        #expect(vm.beforeImage == nil)
+        #expect(vm.afterImage == nil)
+        #expect(vm.previewResult == nil)
+        #expect(vm.sourcePath == "/tmp/comic.cbz")
+        #expect(vm.selectedEngineId == "span-coreml")
     }
 
     @MainActor

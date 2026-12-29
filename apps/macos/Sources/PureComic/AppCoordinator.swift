@@ -34,7 +34,12 @@ public final class AppCoordinator {
     public let enhanceVM: EnhanceViewModel
 
     public var route: AppRoute = .library
-    public var mainTab: MainTab = .library
+    public var mainTab: MainTab = .library {
+        didSet {
+            guard oldValue != mainTab else { return }
+            handleMainTabChanged(from: oldValue, to: mainTab)
+        }
+    }
     public var showJobsPopover: Bool = false
     public var isSearchExpanded: Bool = false
 
@@ -54,6 +59,7 @@ public final class AppCoordinator {
     private var eventTask: Task<Void, Never>?
     private var idleRecycleLoopTask: Task<Void, Never>?
     private var scheduledRecycleTask: Task<Void, Never>?
+    private var deferredEnhanceUnloadTask: Task<Void, Never>?
     private var pendingOpenURLs: [URL] = []
     private var isStarted = false
 
@@ -68,6 +74,7 @@ public final class AppCoordinator {
 
         self.libraryVM.onOpenBook = { [weak self] entry, sourcePath, title, jobId in
             guard let self else { return }
+            self.releaseTransientMemoryForReader()
             self.route = .reader
             await self.readerVM.open(entry: entry, sourcePath: sourcePath, title: title, jobId: jobId)
         }
@@ -94,6 +101,7 @@ public final class AppCoordinator {
         self.enhanceVM.onOpenOutput = { [weak self] outputPath, title, jobId in
             guard let self else { return }
             self.showJobsPopover = false
+            self.releaseTransientMemoryForReader()
             self.route = .reader
             await self.readerVM.open(entry: nil, sourcePath: outputPath, title: title, jobId: jobId)
         }
@@ -153,6 +161,8 @@ public final class AppCoordinator {
         idleRecycleLoopTask = nil
         scheduledRecycleTask?.cancel()
         scheduledRecycleTask = nil
+        deferredEnhanceUnloadTask?.cancel()
+        deferredEnhanceUnloadTask = nil
         daemonPid = nil
     }
 
@@ -183,6 +193,33 @@ public final class AppCoordinator {
 
     private var hasActiveEnhanceJobs: Bool {
         activeWholeBookJobCount > 0 || readerVM.isEnhancing
+    }
+
+    private func handleMainTabChanged(from oldTab: MainTab, to newTab: MainTab) {
+        if newTab == .enhance {
+            deferredEnhanceUnloadTask?.cancel()
+            deferredEnhanceUnloadTask = nil
+            enhanceVM.cancelDeferredPreviewCleanup()
+        } else if oldTab == .enhance {
+            enhanceVM.scheduleDeferredPreviewCleanup(delaySeconds: 60)
+            deferredEnhanceUnloadTask?.cancel()
+            deferredEnhanceUnloadTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(60))
+                guard !Task.isCancelled, let self else { return }
+                guard self.route == .library, self.mainTab != .enhance, !self.hasActiveEnhanceJobs else { return }
+                try? await self.client.unloadReaderModels()
+                await self.recycleDaemonIfIdle()
+            }
+        }
+    }
+
+    private func releaseTransientMemoryForReader() {
+        deferredEnhanceUnloadTask?.cancel()
+        deferredEnhanceUnloadTask = nil
+        enhanceVM.clearPreviewMedia()
+        if CoverImageCache.shared.estimatedCostBytes > 16 * 1024 * 1024 {
+            CoverImageCache.shared.removeAll()
+        }
     }
 
     private func scheduleDaemonRecycleCheck(delaySeconds: UInt64) {

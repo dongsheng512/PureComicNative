@@ -537,7 +537,7 @@ public final class ReaderViewModel {
             )
             await self.ensurePagesLoaded(window)
             guard !Task.isCancelled, self.sessionGeneration == gen, self.viewMode == .webtoon else { return }
-            self.evictWebtoonDistantImages(margin: 4)
+            self.evictWebtoonDistantImages(margin: 2)
             if self.aiEnhanceOn {
                 self.scheduleAiSync()
             }
@@ -593,6 +593,7 @@ public final class ReaderViewModel {
         inFlightAiPages.removeAll()
         inFlightAiSignature = ""
         needsAiResyncAfterInFlight = false
+        MemoryPressureHelper.reclaimMallocPages()
         let client = self.client
         Task {
             try? await client.unloadReaderModels()

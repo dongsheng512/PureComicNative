@@ -98,10 +98,12 @@ extension ReaderViewModel {
     func decodePages(_ indexes: [Int]) async {
         let gen = sessionGeneration
         let src = sourcePath
+        let isDouble = (viewMode == .page && spread == .double)
         let maxPx = ReaderCanvasMath.targetDecodeMaxPixel(
             viewportMaxPixel: viewportMaxPixel,
             zoomScale: zoomScale,
-            isEnhanced: false
+            isEnhanced: false,
+            isDoubleSpread: isDouble
         )
         var work: [(Int, String, Bool)] = []
         for idx in indexes {
@@ -168,8 +170,16 @@ extension ReaderViewModel {
         if !vis.isEmpty {
             lastValidPageImages = vis
         }
+        if viewMode == .webtoon {
+            evictWebtoonDistantImages(margin: 2)
+        } else {
+            evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+        }
         if aiEnhanceOn {
-            generateInstantPreviews(for: visibleIndexes)
+            let uncachedVis = visibleIndexes.filter { enhancedFiles[$0] == nil && enhancedImages[$0] == nil }
+            if !uncachedVis.isEmpty {
+                generateInstantPreviews(for: uncachedVis)
+            }
         }
     }
 
@@ -230,10 +240,12 @@ extension ReaderViewModel {
     func decodeEnhancedPages(_ indexes: [Int]) async {
         let gen = sessionGeneration
         let src = sourcePath
+        let isDouble = (viewMode == .page && spread == .double)
         let maxPx = ReaderCanvasMath.targetDecodeMaxPixel(
             viewportMaxPixel: viewportMaxPixel,
             zoomScale: zoomScale,
-            isEnhanced: true
+            isEnhanced: true,
+            isDoubleSpread: isDouble
         )
         var work: [(Int, String)] = []
         for idx in indexes {
@@ -286,26 +298,38 @@ extension ReaderViewModel {
         if !vis.isEmpty {
             lastValidPageImages = vis
         }
+        if viewMode == .webtoon {
+            evictWebtoonDistantImages(margin: 2)
+        } else {
+            evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+        }
     }
 
     func evictDistantImages(center: Int, radius: Int) {
         let visSet = Set(visibleIndexes)
-        originalImages = originalImages.filter { abs($0.key - center) <= radius }
-        enhancedImages = enhancedImages.filter { abs($0.key - center) <= radius }
+        let prevOrig = originalImages.count
+        let prevEnh = enhancedImages.count
+        let prevInst = instantPreviewImages.count
+        originalImages = originalImages.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
+        enhancedImages = enhancedImages.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
         instantPreviewImages = instantPreviewImages.filter { visSet.contains($0.key) }
-        decodedOriginalMaxPx = decodedOriginalMaxPx.filter { abs($0.key - center) <= radius }
-        decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { abs($0.key - center) <= radius }
+        decodedOriginalMaxPx = decodedOriginalMaxPx.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
+        decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
 
-        // Avoid holding two 4K bitmaps for off-screen pages when AI enhanced bitmap is already cached
+        // Avoid holding two 4K bitmaps for off-screen pages when AI enhanced bitmap is already cached.
+        // Visible pages keep their original bitmap so hold-C comparison stays instant.
         if aiEnhanceOn && !showOriginalComparison {
             for idx in Array(originalImages.keys) where !visSet.contains(idx) && enhancedImages[idx] != nil {
                 originalImages.removeValue(forKey: idx)
                 decodedOriginalMaxPx.removeValue(forKey: idx)
             }
         }
+        if originalImages.count < prevOrig || enhancedImages.count < prevEnh || instantPreviewImages.count < prevInst {
+            MemoryPressureHelper.reclaimMallocPages()
+        }
     }
 
-    public func evictWebtoonDistantImages(margin: Int = 4) {
+    public func evictWebtoonDistantImages(margin: Int = 2) {
         guard let keep = WebtoonStripMath.retentionRange(
             visibleIndexes: Array(webtoonVisibleIndexes),
             fallbackCenter: pageIndex,
@@ -313,6 +337,9 @@ extension ReaderViewModel {
             margin: margin
         ) else { return }
         let visSet = Set(visibleIndexes)
+        let prevOrig = originalImages.count
+        let prevEnh = enhancedImages.count
+        let prevInst = instantPreviewImages.count
         originalImages = originalImages.filter { keep.contains($0.key) }
         enhancedImages = enhancedImages.filter { keep.contains($0.key) }
         instantPreviewImages = instantPreviewImages.filter { visSet.contains($0.key) }
@@ -324,6 +351,9 @@ extension ReaderViewModel {
                 originalImages.removeValue(forKey: idx)
                 decodedOriginalMaxPx.removeValue(forKey: idx)
             }
+        }
+        if originalImages.count < prevOrig || enhancedImages.count < prevEnh || instantPreviewImages.count < prevInst {
+            MemoryPressureHelper.reclaimMallocPages()
         }
     }
 

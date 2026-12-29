@@ -187,7 +187,6 @@ extension ReaderViewModel {
                 guard let self else { return }
                 try? await self.client.preheatReaderEngine(options: self.currentEnhanceOptions())
             }
-            generateInstantPreviews(for: visibleIndexes)
             scheduleAiSync()
         } else {
             aiSyncTask?.cancel()
@@ -320,7 +319,9 @@ extension ReaderViewModel {
             }
 
             self.isEnhancing = true
-            self.generateInstantPreviews(for: vis)
+            if !uncachedVisible.isEmpty {
+                self.generateInstantPreviews(for: uncachedVisible.map(Int.init))
+            }
             self.enhanceMessage = self.isShowingInstantPreviewForVisible
                 ? "实时超清预览 · AI 精修中..."
                 : "正在增强 \(toEnhance.count) 页..."

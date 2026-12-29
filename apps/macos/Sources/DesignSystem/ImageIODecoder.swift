@@ -1,9 +1,17 @@
 import AppKit
 import CryptoKit
+import Darwin
 import Foundation
 import ImageIO
 import SwiftUI
 import UniformTypeIdentifiers
+
+public enum MemoryPressureHelper {
+    /// Prompt libmalloc to return idle large/freed pages back to macOS.
+    public static func reclaimMallocPages() {
+        malloc_zone_pressure_relief(nil, 0)
+    }
+}
 
 public enum ImageIODecoder {
     /// Read pixel dimensions via ImageIO header without decoding the full bitmap.
@@ -27,23 +35,144 @@ public enum ImageIODecoder {
     }
 
     /// Decode a CGImage downsampled to `maxPixelSize` using Apple ImageIO.
-    public static func decodeThumbnailCGImage(url: URL, maxPixelSize: CGFloat) -> CGImage? {
-        let sourceOptions: [CFString: Any] = [
-            kCGImageSourceShouldCache: false
-        ]
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
-            return nil
+    /// When `compactGrayscale` is true, strictly monochrome images (no color or
+    /// yellowed tint) are compacted to 8-bit grayscale (1 byte/px, 4× smaller).
+    public static func decodeThumbnailCGImage(
+        url: URL,
+        maxPixelSize: CGFloat,
+        compactGrayscale: Bool = true
+    ) -> CGImage? {
+        autoreleasepool {
+            let sourceOptions: [CFString: Any] = [
+                kCGImageSourceShouldCache: false
+            ]
+            guard let source = CGImageSourceCreateWithURL(url as CFURL, sourceOptions as CFDictionary) else {
+                return nil
+            }
+
+            let clampedMax = max(64, Int(ceil(maxPixelSize)))
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: clampedMax
+            ]
+
+            guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) else {
+                return nil
+            }
+            if compactGrayscale {
+                return compactToGrayscaleIfMonochrome(cg)
+            }
+            return cg
         }
+    }
 
-        let clampedMax = max(64, Int(ceil(maxPixelSize)))
-        let thumbOptions: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceCreateThumbnailWithTransform: true,
-            kCGImageSourceShouldCacheImmediately: true,
-            kCGImageSourceThumbnailMaxPixelSize: clampedMax
-        ]
+    private static func compactToGrayscaleIfMonochrome(_ cg: CGImage) -> CGImage {
+        guard cg.bitsPerPixel > 8, cg.width > 0, cg.height > 0 else {
+            return cg
+        }
+        guard cg.colorSpace?.model == .monochrome || isStrictlyGrayscale(cg) else {
+            return cg
+        }
+        let width = cg.width
+        let height = cg.height
+        let graySpace = CGColorSpaceCreateDeviceGray()
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: width,
+            space: graySpace,
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return cg
+        }
+        ctx.interpolationQuality = .none
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage() ?? cg
+    }
 
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary)
+    private static func isStrictlyGrayscale(_ cg: CGImage) -> Bool {
+        let tolerance = 4
+        if cg.bitsPerPixel == 32,
+           cg.bitsPerComponent == 8,
+           let data = cg.dataProvider?.data,
+           let ptr = CFDataGetBytePtr(data) {
+            let alpha = cg.alphaInfo
+            let rOff: Int
+            let gOff: Int
+            let bOff: Int
+            switch alpha {
+            case .last, .premultipliedLast, .noneSkipLast:
+                rOff = 0; gOff = 1; bOff = 2
+            case .first, .premultipliedFirst, .noneSkipFirst:
+                rOff = 1; gOff = 2; bOff = 3
+            default:
+                return isStrictlyGrayscaleViaSampleContext(cg, tolerance: tolerance)
+            }
+            let len = CFDataGetLength(data)
+            let bpr = cg.bytesPerRow
+            let w = cg.width
+            let h = cg.height
+            let totalPixels = w * h
+            guard totalPixels > 0, bpr >= w * 4, len >= (h - 1) * bpr + w * 4 else {
+                return false
+            }
+            let step = max(1, totalPixels / 2048)
+            var idx = 0
+            while idx < totalPixels {
+                let y = idx / w
+                let x = idx - y * w
+                let base = y * bpr + x * 4
+                let c0 = Int(ptr[base + rOff])
+                let c1 = Int(ptr[base + gOff])
+                let c2 = Int(ptr[base + bOff])
+                let hi = max(c0, max(c1, c2))
+                let lo = min(c0, min(c1, c2))
+                if hi - lo > tolerance {
+                    return false
+                }
+                idx += step
+            }
+            return true
+        }
+        return isStrictlyGrayscaleViaSampleContext(cg, tolerance: tolerance)
+    }
+
+    private static func isStrictlyGrayscaleViaSampleContext(_ cg: CGImage, tolerance: Int) -> Bool {
+        let sample = 48
+        let bpr = sample * 4
+        var rgba = [UInt8](repeating: 0, count: sample * bpr)
+        let ok = rgba.withUnsafeMutableBytes { buf -> Bool in
+            guard let base = buf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: sample,
+                      height: sample,
+                      bitsPerComponent: 8,
+                      bytesPerRow: bpr,
+                      space: CGColorSpaceCreateDeviceRGB(),
+                      bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+                  ) else {
+                return false
+            }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: sample, height: sample))
+            return true
+        }
+        guard ok else { return false }
+        var i = 0
+        while i < rgba.count {
+            let r = Int(rgba[i])
+            let g = Int(rgba[i + 1])
+            let b = Int(rgba[i + 2])
+            if max(r, max(g, b)) - min(r, min(g, b)) > tolerance {
+                return false
+            }
+            i += 4
+        }
+        return true
     }
 
     /// Decode an NSImage downsampled to `maxPixelSize` using Apple ImageIO.
@@ -59,11 +188,48 @@ public enum ImageIODecoder {
 public final class CoverImageCache {
     public static let shared = CoverImageCache()
 
+    private final class EvictionTracker: NSObject, NSCacheDelegate {
+        private let lock = NSLock()
+        private var costBytes: Int = 0
+
+        var totalCostBytes: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return costBytes
+        }
+
+        func add(_ cost: Int) {
+            lock.lock()
+            costBytes = max(0, costBytes + cost)
+            lock.unlock()
+        }
+
+        func reset() {
+            lock.lock()
+            costBytes = 0
+            lock.unlock()
+        }
+
+        func cache(_ cache: NSCache<AnyObject, AnyObject>, willEvictObject obj: Any) {
+            guard let img = obj as? NSImage else { return }
+            let cost = CoverImageCache.imageCost(img)
+            lock.lock()
+            costBytes = max(0, costBytes - cost)
+            lock.unlock()
+        }
+    }
+
     private let cache = NSCache<NSString, NSImage>()
+    private let tracker = EvictionTracker()
 
     private init() {
-        cache.countLimit = 200
-        cache.totalCostLimit = 64 * 1024 * 1024
+        cache.countLimit = 100
+        cache.totalCostLimit = 32 * 1024 * 1024
+        cache.delegate = tracker
+    }
+
+    public var estimatedCostBytes: Int {
+        tracker.totalCostBytes
     }
 
     public func image(forKey key: String) -> NSImage? {
@@ -71,13 +237,25 @@ public final class CoverImageCache {
     }
 
     public func insert(_ image: NSImage, forKey key: String) {
-        let cost: Int
-        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
-            cost = cg.bytesPerRow * cg.height
-        } else {
-            cost = max(1, Int(image.size.width * image.size.height * 4))
+        let cost = Self.imageCost(image)
+        if let existing = cache.object(forKey: key as NSString) {
+            tracker.add(-Self.imageCost(existing))
         }
         cache.setObject(image, forKey: key as NSString, cost: cost)
+        tracker.add(cost)
+    }
+
+    public func removeAll() {
+        cache.removeAllObjects()
+        tracker.reset()
+        MemoryPressureHelper.reclaimMallocPages()
+    }
+
+    nonisolated private static func imageCost(_ image: NSImage) -> Int {
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return cg.bytesPerRow * cg.height
+        }
+        return max(1, Int(image.size.width * image.size.height * 4))
     }
 
     public static func cacheKey(path: String, len: UInt64?, mtime: UInt64?, maxPixelSize: Int) -> String {

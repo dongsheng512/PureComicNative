@@ -1,5 +1,6 @@
 import AppKit
 import DaemonClient
+import DesignSystem
 import Foundation
 import Observation
 import UniformTypeIdentifiers
@@ -94,6 +95,7 @@ public final class EnhanceViewModel {
     public var errorMessage: String?
 
     private var estimateTask: Task<Void, Never>?
+    private var deferredPreviewCleanupTask: Task<Void, Never>?
     private var isApplyingPreset: Bool = false
     private var sourceGeneration: UInt64 = 0
     private var estimateGeneration: UInt64 = 0
@@ -254,6 +256,33 @@ public final class EnhanceViewModel {
                 continuation.resume(returning: resolved)
             }
         }
+    }
+
+    public func clearPreviewMedia() {
+        deferredPreviewCleanupTask?.cancel()
+        deferredPreviewCleanupTask = nil
+        let hadMedia = (beforeImage != nil || afterImage != nil || previewResult != nil)
+        previewResult = nil
+        beforeImage = nil
+        afterImage = nil
+        if hadMedia {
+            MemoryPressureHelper.reclaimMallocPages()
+        }
+    }
+
+    public func scheduleDeferredPreviewCleanup(delaySeconds: UInt64 = 60) {
+        deferredPreviewCleanupTask?.cancel()
+        guard beforeImage != nil || afterImage != nil || previewResult != nil else { return }
+        deferredPreviewCleanupTask = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(delaySeconds))
+            guard !Task.isCancelled, let self else { return }
+            self.clearPreviewMedia()
+        }
+    }
+
+    public func cancelDeferredPreviewCleanup() {
+        deferredPreviewCleanupTask?.cancel()
+        deferredPreviewCleanupTask = nil
     }
 
     public func prepareSource(_ path: String) async {

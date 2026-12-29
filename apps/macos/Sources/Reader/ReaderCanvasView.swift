@@ -17,8 +17,14 @@ public enum ReaderCanvasMath {
     public static func targetDecodeMaxPixel(
         viewportMaxPixel: CGFloat,
         zoomScale: CGFloat,
-        isEnhanced: Bool
+        isEnhanced: Bool,
+        isDoubleSpread: Bool = false
     ) -> CGFloat {
+        if isDoubleSpread && zoomScale <= 1.05 {
+            let floorPx: CGFloat = isEnhanced ? 1800 : 1400
+            let desired = viewportMaxPixel * 0.78
+            return min(6144, max(floorPx, desired))
+        }
         let floorPx: CGFloat = isEnhanced ? 2400 : 1800
         let desired = viewportMaxPixel * max(1.0, zoomScale) * 1.15
         return min(6144, max(floorPx, desired))
@@ -113,6 +119,7 @@ public struct ReaderCanvasView: NSViewRepresentable {
     }
 
     public static func dismantleNSView(_ nsView: ReaderCanvasNSView, coordinator: ()) {
+        nsView.clearCachedLayers()
         nsView.window?.backgroundColor = .windowBackgroundColor
     }
 
@@ -320,6 +327,22 @@ public final class ReaderCanvasNSView: NSView {
             contentSize: lastDrawnSpreadSize,
             viewportSize: bounds.size
         )
+    }
+
+    public func clearCachedLayers() {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer { CATransaction.commit() }
+        images.removeAll()
+        lastSyncedImageIds.removeAll()
+        shadowLayer.shadowPath = nil
+        shadowLayer.isHidden = true
+        spreadClipLayer.isHidden = true
+        for i in 0..<pageLayers.count {
+            pageLayers[i].isHidden = true
+            pageLayers[i].contents = nil
+            lastAssignedCGImageIds[i] = nil
+        }
     }
 
     public func layoutCanvasLayers() {

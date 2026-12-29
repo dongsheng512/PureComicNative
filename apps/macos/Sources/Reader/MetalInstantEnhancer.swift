@@ -106,13 +106,18 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
     }
 
     /// Enhance a `CGImage` in-place dimensions via Metal compute (~5-15ms on Apple Silicon).
+    /// Uses a linear-texture-aligned shared `MTLBuffer` to avoid an extra CPU RGBA copy,
+    /// and preserves 8-bit grayscale output when the source image is grayscale.
     public func enhance(cgImage: CGImage) -> CGImage? {
         guard let device, let queue, let pipeline else { return nil }
         let width = cgImage.width
         let height = cgImage.height
         guard width > 0, height > 0 else { return nil }
 
-        let bytesPerRow = width * 4
+        let inputIsGray = (cgImage.bitsPerPixel == 8 && cgImage.colorSpace?.model == .monochrome)
+        let rawRowBytes = width * 4
+        let align = max(1, device.minimumLinearTextureAlignment(for: .rgba8Unorm))
+        let bytesPerRow = ((rawRowBytes + align - 1) / align) * align
         let byteCount = bytesPerRow * height
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
@@ -127,11 +132,25 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
             )
             desc.storageMode = .shared
             desc.usage = [.shaderRead]
-            guard let inTex = device.makeTexture(descriptor: desc) else { return nil }
 
-            // Scope temporary CPU RGBA buffer so it is freed immediately after upload
-            let uploaded: Bool = {
-                var rgba = [UInt8](repeating: 0, count: byteCount)
+            let inTex: MTLTexture
+            if let sharedBuf = device.makeBuffer(length: byteCount, options: .storageModeShared),
+               let ctx = CGContext(
+                   data: sharedBuf.contents(),
+                   width: width,
+                   height: height,
+                   bitsPerComponent: 8,
+                   bytesPerRow: bytesPerRow,
+                   space: colorSpace,
+                   bitmapInfo: bitmapInfo
+               ),
+               let bufTex = sharedBuf.makeTexture(descriptor: desc, offset: 0, bytesPerRow: bytesPerRow) {
+                ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
+                inTex = bufTex
+            } else {
+                // Fallback for devices/alignments that reject linear buffer textures.
+                guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+                var rgba = [UInt8](repeating: 0, count: rawRowBytes * height)
                 let drawn = rgba.withUnsafeMutableBytes { buf -> Bool in
                     guard let base = buf.baseAddress,
                           let ctx = CGContext(
@@ -139,7 +158,7 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
                               width: width,
                               height: height,
                               bitsPerComponent: 8,
-                              bytesPerRow: bytesPerRow,
+                              bytesPerRow: rawRowBytes,
                               space: colorSpace,
                               bitmapInfo: bitmapInfo
                           ) else {
@@ -148,15 +167,14 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
                     ctx.draw(cgImage, in: CGRect(x: 0, y: 0, width: width, height: height))
                     return true
                 }
-                guard drawn else { return false }
+                guard drawn else { return nil }
                 rgba.withUnsafeBytes { buf in
                     if let base = buf.baseAddress {
-                        inTex.replace(region: region, mipmapLevel: 0, withBytes: base, bytesPerRow: bytesPerRow)
+                        tex.replace(region: region, mipmapLevel: 0, withBytes: base, bytesPerRow: rawRowBytes)
                     }
                 }
-                return true
-            }()
-            guard uploaded else { return nil }
+                inTex = tex
+            }
 
             let outDesc = MTLTextureDescriptor.texture2DDescriptor(
                 pixelFormat: .rgba8Unorm,
@@ -187,11 +205,41 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
             cmdBuf.waitUntilCompleted()
             guard cmdBuf.status == .completed else { return nil }
 
-            var outBytes = Data(count: byteCount)
+            let outByteCount = rawRowBytes * height
+            var outBytes = Data(count: outByteCount)
             outBytes.withUnsafeMutableBytes { buf in
                 if let base = buf.baseAddress {
-                    outTex.getBytes(base, bytesPerRow: bytesPerRow, from: region, mipmapLevel: 0)
+                    outTex.getBytes(base, bytesPerRow: rawRowBytes, from: region, mipmapLevel: 0)
                 }
+            }
+
+            if inputIsGray {
+                let graySpace = CGColorSpaceCreateDeviceGray()
+                var grayBytes = Data(count: width * height)
+                outBytes.withUnsafeBytes { srcBuf in
+                    grayBytes.withUnsafeMutableBytes { dstBuf in
+                        guard let src = srcBuf.bindMemory(to: UInt8.self).baseAddress,
+                              let dst = dstBuf.bindMemory(to: UInt8.self).baseAddress else { return }
+                        let count = width * height
+                        for i in 0..<count {
+                            dst[i] = src[i * 4 + 1]
+                        }
+                    }
+                }
+                guard let provider = CGDataProvider(data: grayBytes as CFData) else { return nil }
+                return CGImage(
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 8,
+                    bytesPerRow: width,
+                    space: graySpace,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: true,
+                    intent: .defaultIntent
+                )
             }
 
             guard let provider = CGDataProvider(data: outBytes as CFData) else { return nil }
@@ -200,7 +248,7 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
                 height: height,
                 bitsPerComponent: 8,
                 bitsPerPixel: 32,
-                bytesPerRow: bytesPerRow,
+                bytesPerRow: rawRowBytes,
                 space: colorSpace,
                 bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
                 provider: provider,

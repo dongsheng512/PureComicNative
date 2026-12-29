@@ -334,10 +334,12 @@ where
         },
         activity,
     ));
-    let (noise, png, quality, max_side, effective_input_cap, fast_cache, blend) = match &req {
+    let (noise, scale, png, quality, max_side, effective_input_cap, fast_cache, blend) = match &req
+    {
         EnhanceBatchRequest::SingleFile { params, .. }
         | EnhanceBatchRequest::Directory { params, .. } => (
             params.noise_level,
+            params.scale.as_u8(),
             wants_png(params),
             jpeg_quality_of(params, default_jpeg_q),
             params.output_max_side.unwrap_or(0),
@@ -443,8 +445,9 @@ where
                 .collect();
             entries.sort();
             let out_ext = if png { "png" } else { "jpg" };
+            let max_encode_inflight = if scale >= 4 { 1 } else { MAX_ENCODE_INFLIGHT };
             let mut encode_queue: VecDeque<EncodeJob> =
-                VecDeque::with_capacity(MAX_ENCODE_INFLIGHT);
+                VecDeque::with_capacity(max_encode_inflight);
             // 三级流水线：预解码第 i+1 页 || Core ML 推理第 i 页 || 多线程并发编码写盘
             let mut next_decode: Option<DecodeJob> = entries
                 .first()
@@ -542,7 +545,7 @@ where
                 drain_encodes(
                     label,
                     &mut encode_queue,
-                    MAX_ENCODE_INFLIGHT - 1,
+                    max_encode_inflight - 1,
                     &mut ok,
                     &mut failed,
                     &mut last_err,

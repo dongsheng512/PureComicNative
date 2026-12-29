@@ -1,20 +1,79 @@
 import AppKit
 import CoreGraphics
+import DesignSystem
 @testable import Reader
 import Testing
 
 @Suite("ReaderCanvasMath Tests")
 struct ReaderCanvasMathTests {
-    @Test("targetDecodeMaxPixel applies sharpness floors, zoom scaling, and 6144 cap")
+    @Test("targetDecodeMaxPixel applies sharpness floors, zoom scaling, double spread scaling, and 6144 cap")
     func targetDecodeResolution() {
         #expect(ReaderCanvasMath.targetDecodeMaxPixel(viewportMaxPixel: 1200, zoomScale: 1.0, isEnhanced: false) == 1800)
         #expect(ReaderCanvasMath.targetDecodeMaxPixel(viewportMaxPixel: 1600, zoomScale: 1.0, isEnhanced: true) == 2400)
+
+        // Double spread unzoomed uses tighter per-page budget
+        let doubleOrig = ReaderCanvasMath.targetDecodeMaxPixel(
+            viewportMaxPixel: 2400, zoomScale: 1.0, isEnhanced: false, isDoubleSpread: true
+        )
+        #expect(doubleOrig == 2400 * 0.78)
+        let doubleEnhFloor = ReaderCanvasMath.targetDecodeMaxPixel(
+            viewportMaxPixel: 1600, zoomScale: 1.0, isEnhanced: true, isDoubleSpread: true
+        )
+        #expect(doubleEnhFloor == 1800)
+        // Zoomed double spread restores full high-res budget
+        let doubleZoomed = ReaderCanvasMath.targetDecodeMaxPixel(
+            viewportMaxPixel: 2400, zoomScale: 2.0, isEnhanced: false, isDoubleSpread: true
+        )
+        #expect(doubleZoomed == 5520)
 
         let zoomed = ReaderCanvasMath.targetDecodeMaxPixel(viewportMaxPixel: 2400, zoomScale: 2.0, isEnhanced: false)
         #expect(zoomed == 5520)
 
         let capped = ReaderCanvasMath.targetDecodeMaxPixel(viewportMaxPixel: 4000, zoomScale: 3.0, isEnhanced: true)
         #expect(capped == 6144)
+    }
+
+    @Test("ImageIODecoder compacts strict grayscale to 8-bit while preserving color and yellowed tint")
+    func imageIODecoderGrayscaleCompaction() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("purecomic-gray-test-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        func writeRGBImage(name: String, r: UInt8, g: UInt8, b: UInt8) throws -> URL {
+            let w = 128, h = 128
+            var px = [UInt8](repeating: 255, count: w * h * 4)
+            for i in 0..<(w * h) {
+                px[i * 4 + 0] = r
+                px[i * 4 + 1] = g
+                px[i * 4 + 2] = b
+                px[i * 4 + 3] = 255
+            }
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let ctx = CGContext(
+                data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                space: cs, bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            )!
+            let cg = ctx.makeImage()!
+            let url = dir.appendingPathComponent(name)
+            let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil)!
+            CGImageDestinationAddImage(dest, cg, nil)
+            CGImageDestinationFinalize(dest)
+            return url
+        }
+
+        let grayURL = try writeRGBImage(name: "gray.png", r: 180, g: 180, b: 180)
+        let tintedURL = try writeRGBImage(name: "tinted.png", r: 245, g: 238, b: 222)
+        let colorURL = try writeRGBImage(name: "color.png", r: 220, g: 60, b: 80)
+
+        let grayCG = try #require(ImageIODecoder.decodeThumbnailCGImage(url: grayURL, maxPixelSize: 128))
+        #expect(grayCG.bitsPerPixel == 8)
+
+        let tintedCG = try #require(ImageIODecoder.decodeThumbnailCGImage(url: tintedURL, maxPixelSize: 128))
+        #expect(tintedCG.bitsPerPixel > 8)
+
+        let colorCG = try #require(ImageIODecoder.decodeThumbnailCGImage(url: colorURL, maxPixelSize: 128))
+        #expect(colorCG.bitsPerPixel > 8)
     }
 
     @Test("clampedPanOffset zeroes when content fits and clamps symmetrically on overflow")

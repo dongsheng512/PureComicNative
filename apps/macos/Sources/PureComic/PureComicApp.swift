@@ -97,6 +97,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         )
     }
 
+    func applicationDidResignActive(_ notification: Notification) {
+        MemoryPressureHelper.reclaimMallocPages()
+    }
+
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             for window in NSApp.windows {
