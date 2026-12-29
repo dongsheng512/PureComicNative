@@ -2,8 +2,14 @@
 
 use crate::{
     check_hard_dimensions, EngineAvailability, EngineError, EnhanceBatchRequest,
-    EnhanceBatchResult, EnhanceParams,
+    EnhanceBatchResult, EnhanceParams, QualityPreset,
 };
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct InferContext {
+    pub src_gray: bool,
+    pub blend: bool,
+}
 use image::{DynamicImage, ImageDecoder, RgbImage};
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -186,16 +192,17 @@ pub(crate) fn run_single_file<F>(
     quality: u8,
     max_side: u32,
     fast_cache: bool,
+    blend: bool,
     cancel: &CancellationToken,
     infer: F,
 ) -> Result<(), EngineError>
 where
-    F: FnOnce(&RgbImage, &CancellationToken) -> Result<RgbImage, EngineError>,
+    F: FnOnce(&RgbImage, InferContext, &CancellationToken) -> Result<RgbImage, EngineError>,
 {
     let t0 = Instant::now();
     let rgb = open_rgb_capped(input, input_cap)?;
     let src_gray = crate::jpeg_encode::is_gray_rgb(rgb.as_raw(), rgb.width(), rgb.height());
-    let mut cropped = infer(&rgb, cancel)?;
+    let mut cropped = infer(&rgb, InferContext { src_gray, blend }, cancel)?;
     if src_gray {
         crate::jpeg_encode::desaturate_rgb_inplace(cropped.as_mut());
     }
@@ -301,7 +308,7 @@ pub(crate) async fn run_coreml_batch<L, I>(
 ) -> Result<EnhanceBatchResult, EngineError>
 where
     L: FnOnce(i8) -> Result<(), EngineError> + Send + 'static,
-    I: Fn(&RgbImage, &CancellationToken) -> Result<RgbImage, EngineError>
+    I: Fn(&RgbImage, InferContext, &CancellationToken) -> Result<RgbImage, EngineError>
         + Send
         + Sync
         + Copy
@@ -327,7 +334,7 @@ where
         },
         activity,
     ));
-    let (noise, png, quality, max_side, effective_input_cap, fast_cache) = match &req {
+    let (noise, png, quality, max_side, effective_input_cap, fast_cache, blend) = match &req {
         EnhanceBatchRequest::SingleFile { params, .. }
         | EnhanceBatchRequest::Directory { params, .. } => (
             params.noise_level,
@@ -339,6 +346,7 @@ where
                 _ => input_cap,
             },
             params.fast_cache_encode,
+            params.preset != QualityPreset::Fast,
         ),
     };
     {
@@ -390,6 +398,7 @@ where
                     quality,
                     max_side,
                     fast_cache,
+                    blend,
                     &cancel2,
                     infer_fn,
                 )
@@ -482,7 +491,8 @@ where
                 };
                 let dest = output_dir.join(name).with_extension(out_ext);
                 let c2 = cancel.clone();
-                let mut handle = tokio::task::spawn_blocking(move || infer_fn(&rgb, &c2));
+                let ctx = InferContext { src_gray, blend };
+                let mut handle = tokio::task::spawn_blocking(move || infer_fn(&rgb, ctx, &c2));
                 let inferred = match tokio::time::timeout(predict_timeout, &mut handle).await {
                     Ok(Ok(Ok(img))) => Some(img),
                     Ok(Ok(Err(e))) => {

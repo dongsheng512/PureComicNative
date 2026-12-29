@@ -978,7 +978,7 @@ impl Scheduler {
             options
                 .as_ref()
                 .and_then(|o| o.engine.as_deref())
-                .unwrap_or("realcugan-coreml"),
+                .unwrap_or("apisr-coreml"),
         )?;
         let engine = self.pick_engine(kind)?;
         crate::preview::preview_page(

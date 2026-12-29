@@ -314,4 +314,40 @@ struct EnhanceFormattersTests {
         #expect(vm.diskEstimate?.pageCount == 7)
         await client.stop()
     }
+
+    @MainActor
+    @Test("EnhanceViewModel.applyPreset links recommended JPEG quality until user manually adjusts it")
+    func enhancePresetLinksJpegQualityRespectingManualOverride() {
+        let vm = EnhanceViewModel(client: DaemonClient(allowMock: true))
+        #expect(vm.preset == "balanced")
+        #expect(vm.jpegQuality == 92)
+        #expect(vm.hasManualJpegQuality == false)
+
+        vm.applyPreset("fast")
+        #expect(vm.preset == "fast")
+        #expect(vm.jpegQuality == 86)
+        #expect(vm.hasManualJpegQuality == false)
+
+        vm.applyPreset("quality")
+        #expect(vm.preset == "quality")
+        #expect(vm.jpegQuality == 95)
+        #expect(vm.hasManualJpegQuality == false)
+
+        vm.applyPreset("balanced")
+        #expect(vm.preset == "balanced")
+        #expect(vm.jpegQuality == 92)
+        #expect(vm.hasManualJpegQuality == false)
+
+        vm.setManualJpegQuality(88)
+        #expect(vm.hasManualJpegQuality == true)
+        #expect(vm.jpegQuality == 88)
+
+        vm.applyPreset("fast")
+        #expect(vm.preset == "fast")
+        #expect(vm.jpegQuality == 88)
+
+        vm.applyPreset("quality")
+        #expect(vm.preset == "quality")
+        #expect(vm.jpegQuality == 88)
+    }
 }

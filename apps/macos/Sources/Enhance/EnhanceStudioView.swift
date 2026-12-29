@@ -264,20 +264,12 @@ public struct EnhanceStudioView: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 5) {
-                HStack {
+            if profile.supportsNoise {
+                VStack(alignment: .leading, spacing: 5) {
                     Text("降噪等级")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    if !profile.supportsNoise {
-                        Text("该模型无独立降噪档位")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
 
-                if profile.supportsNoise {
                     Picker("降噪", selection: $vm.noiseLevel) {
                         ForEach(profile.noiseOptions) { opt in
                             Text(opt.shortLabel).tag(opt.level)
@@ -285,17 +277,6 @@ public struct EnhanceStudioView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                } else {
-                    Picker("降噪", selection: .constant(Int8(0))) {
-                        Text("保守").tag(Int8(0))
-                        Text("轻度").tag(Int8(1))
-                        Text("标准").tag(Int8(2))
-                        Text("强力").tag(Int8(3))
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    .disabled(true)
-                    .opacity(0.42)
                 }
             }
 
@@ -303,13 +284,19 @@ public struct EnhanceStudioView: View {
                 Text("质量预设")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                Picker("质量预设", selection: $vm.preset) {
+                Picker("质量预设", selection: Binding(
+                    get: { vm.preset },
+                    set: { vm.applyPreset($0) }
+                )) {
                     Text("速度优先").tag("fast")
                     Text("均衡").tag("balanced")
                     Text("画质优先").tag("quality")
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                Text(presetSummaryText(for: vm.preset))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
         }
         .padding(12)
@@ -383,14 +370,11 @@ public struct EnhanceStudioView: View {
                         Slider(
                             value: Binding(
                                 get: { Double(vm.jpegQuality) },
-                                set: { vm.jpegQuality = UInt8(round($0)) }
+                                set: { vm.setManualJpegQuality(UInt8(round($0))) }
                             ),
                             in: 70...100,
                             step: 1
                         )
-                        .onChange(of: vm.jpegQuality) { _, _ in
-                            vm.scheduleEstimateRefresh()
-                        }
                     }
                 } else {
                     Text("无损编码，不压缩画质（导出体积较大）")
@@ -642,5 +626,16 @@ public struct EnhanceStudioView: View {
             }
         }
         .environment(\.colorScheme, .dark)
+    }
+
+    private func presetSummaryText(for preset: String) -> String {
+        switch preset {
+        case "fast":
+            return "速度优先：紧缩输入上限 + 极速直拼 · 导出快"
+        case "quality":
+            return "画质优先：完整输入上限 + 羽化接缝"
+        default:
+            return "均衡：推荐分辨率 + 羽化接缝（默认）"
+        }
     }
 }

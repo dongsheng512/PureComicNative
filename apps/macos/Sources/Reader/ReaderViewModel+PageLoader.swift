@@ -49,6 +49,7 @@ extension ReaderViewModel {
                 for file in files {
                     originalFiles[Int(file.index)] = file
                 }
+                scheduleContentClassificationIfNeeded()
             } catch {
                 guard sessionGeneration == gen, sourcePath == src else { return }
                 errorMessage = error.localizedDescription
@@ -463,6 +464,7 @@ extension ReaderViewModel {
                     for f in files {
                         self.originalFiles[Int(f.index)] = f
                     }
+                    self.scheduleContentClassificationIfNeeded()
                 }
             }
             guard !Task.isCancelled,

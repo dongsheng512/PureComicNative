@@ -51,7 +51,14 @@ public final class EnhanceViewModel {
     public var noiseLevel: Int8 = 0
     public var container: String = "cbz"
     public var imageFormat: String = "jpeg"
-    public var jpegQuality: UInt8 = 92
+    public var jpegQuality: UInt8 = 92 {
+        didSet {
+            if !isApplyingPreset {
+                hasManualJpegQuality = true
+            }
+        }
+    }
+    public var hasManualJpegQuality: Bool = false
     public var outputMaxSide: UInt32 = 3200
 
     public var engines: [EngineInfo] = []
@@ -87,6 +94,7 @@ public final class EnhanceViewModel {
     public var errorMessage: String?
 
     private var estimateTask: Task<Void, Never>?
+    private var isApplyingPreset: Bool = false
     private var sourceGeneration: UInt64 = 0
     private var estimateGeneration: UInt64 = 0
     private var previewGeneration: UInt64 = 0
@@ -131,6 +139,30 @@ public final class EnhanceViewModel {
         if let clampedNoise = profile.clampedNoise(noiseLevel) {
             noiseLevel = clampedNoise
         }
+        scheduleEstimateRefresh()
+    }
+
+    public static func recommendedJpegQuality(for preset: String) -> UInt8 {
+        switch preset {
+        case "fast": return 86
+        case "quality": return 95
+        default: return 92
+        }
+    }
+
+    public func applyPreset(_ newPreset: String) {
+        preset = newPreset
+        if !hasManualJpegQuality {
+            isApplyingPreset = true
+            jpegQuality = Self.recommendedJpegQuality(for: newPreset)
+            isApplyingPreset = false
+        }
+        scheduleEstimateRefresh()
+    }
+
+    public func setManualJpegQuality(_ value: UInt8) {
+        hasManualJpegQuality = true
+        jpegQuality = min(100, max(70, value))
         scheduleEstimateRefresh()
     }
 

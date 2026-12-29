@@ -32,7 +32,9 @@ extension ReaderViewModel {
         let engineChanged = (selectedEngineId != normalized)
         let scaleChanged = (enhanceScale != targetScale)
         let noiseChanged = profile.supportsNoise && (enhanceNoise != targetNoise)
+        let anyChanged = engineChanged || scaleChanged || noiseChanged
 
+        isApplyingAiConfig = true
         if engineChanged {
             selectedEngineId = normalized
         }
@@ -42,10 +44,107 @@ extension ReaderViewModel {
         if noiseChanged {
             enhanceNoise = targetNoise
         }
+        isApplyingAiConfig = false
+
+        // Always persist both global defaults and current book's AI config when applied.
+        ReaderPrefsStore.saveEngineId(normalized)
+        ReaderPrefsStore.saveEnhanceScale(targetScale)
+        ReaderPrefsStore.saveEnhanceNoise(targetNoise)
+        bookAiEngineId = normalized
+        bookAiScale = targetScale
+        bookAiNoise = targetNoise
+        if !sourcePath.isEmpty {
+            saveCurrentPref()
+        }
+
         if enableIfOff && !aiEnhanceOn {
+            if anyChanged {
+                clearEnhancedCacheState()
+            }
             aiEnhanceOn = true
-        } else if (engineChanged || scaleChanged || noiseChanged) && aiEnhanceOn {
-            scheduleAiSync()
+        } else if anyChanged {
+            handleAiSettingsChanged()
+        }
+    }
+
+    func restoreBookOrGlobalAiPref(from savedPref: BookReaderPref) {
+        let rawEngine: String
+        let rawScale: Int
+        let rawNoise: Int
+        if let bookEngine = savedPref.aiEngineId, !bookEngine.isEmpty {
+            rawEngine = EngineCatalog.normalizeEngineId(bookEngine)
+            rawScale = savedPref.aiScale ?? ReaderPrefsStore.loadEnhanceScale()
+            rawNoise = savedPref.aiNoise ?? ReaderPrefsStore.loadEnhanceNoise()
+        } else {
+            rawEngine = ReaderPrefsStore.loadEngineId()
+            rawScale = ReaderPrefsStore.loadEnhanceScale()
+            rawNoise = ReaderPrefsStore.loadEnhanceNoise()
+        }
+
+        let profiles = engineProfiles
+        let resolvedId: String
+        if profiles.contains(where: { $0.id == rawEngine && $0.available }) {
+            resolvedId = rawEngine
+        } else if let firstReady = profiles.first(where: { $0.available }) {
+            resolvedId = firstReady.id
+        } else {
+            resolvedId = rawEngine
+        }
+        let profile = EngineCatalog.profile(id: resolvedId, in: engines)
+        let clampedScale = Int(profile.clampedScale(UInt8(clamping: rawScale)))
+        let clampedNoise: Int
+        if let n = profile.clampedNoise(Int8(clamping: rawNoise)) {
+            clampedNoise = Int(n)
+        } else {
+            clampedNoise = min(3, max(0, rawNoise))
+        }
+
+        let prevRestoring = isRestoringBookAiPref
+        let prevApplying = isApplyingAiConfig
+        isRestoringBookAiPref = true
+        isApplyingAiConfig = true
+        if selectedEngineId != resolvedId {
+            selectedEngineId = resolvedId
+        }
+        if enhanceScale != clampedScale {
+            enhanceScale = clampedScale
+        }
+        if enhanceNoise != clampedNoise {
+            enhanceNoise = clampedNoise
+        }
+        isApplyingAiConfig = prevApplying
+        isRestoringBookAiPref = prevRestoring
+    }
+
+    func preheatCurrentEngine() {
+        let opts = currentEnhanceOptions()
+        Task { [weak self] in
+            guard let self else { return }
+            try? await self.client.preheatReaderEngine(options: opts)
+        }
+    }
+
+    func scheduleContentClassificationIfNeeded() {
+        let limit = min(BookContentClassifier.maxSampledPages, totalPages)
+        guard limit > 0, !sourcePath.isEmpty else { return }
+        if detectedContentKind == .color { return }
+
+        let paths = (0..<limit).compactMap { originalFiles[$0]?.path }
+        guard !paths.isEmpty, paths != classifiedSamplePaths else { return }
+        classifiedSamplePaths = paths
+
+        let gen = sessionGeneration
+        let src = sourcePath
+        contentClassifyTask?.cancel()
+        contentClassifyTask = Task { @MainActor [weak self] in
+            let kind = await Task.detached(priority: .utility) {
+                BookContentClassifier.classify(paths: paths)
+            }.value
+            guard !Task.isCancelled,
+                  let self,
+                  self.sessionGeneration == gen,
+                  self.sourcePath == src else { return }
+            self.detectedContentKind = kind
         }
     }
 
@@ -103,7 +202,7 @@ extension ReaderViewModel {
         }
     }
 
-    func handleAiSettingsChanged() {
+    private func clearEnhancedCacheState() {
         enhancedFiles.removeAll()
         enhancedImages.removeAll()
         instantPreviewImages.removeAll()
@@ -111,7 +210,13 @@ extension ReaderViewModel {
         inFlightAiPages.removeAll()
         inFlightAiSignature = ""
         needsAiResyncAfterInFlight = false
+    }
+
+    func handleAiSettingsChanged() {
+        clearEnhancedCacheState()
+        guard !isApplyingAiConfig else { return }
         guard aiEnhanceOn, !sourcePath.isEmpty else { return }
+        preheatCurrentEngine()
         scheduleAiSync()
     }
 

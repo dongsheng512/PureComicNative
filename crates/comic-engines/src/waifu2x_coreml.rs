@@ -86,7 +86,11 @@ impl Waifu2xCoreMlEngine {
     }
 }
 
-fn infer_rgb(rgb: &RgbImage, cancel: &CancellationToken) -> Result<RgbImage, EngineError> {
+fn infer_rgb(
+    rgb: &RgbImage,
+    _ctx: crate::coreml_runner::InferContext,
+    cancel: &CancellationToken,
+) -> Result<RgbImage, EngineError> {
     if cancel.is_cancelled() {
         return Err(EngineError::Cancelled);
     }
@@ -182,6 +186,7 @@ fn run_file(
         96,
         max_side,
         false,
+        true,
         cancel,
         infer_rgb,
     )

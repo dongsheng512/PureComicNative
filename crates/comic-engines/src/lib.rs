@@ -67,7 +67,9 @@ pub(crate) fn unload_other_coreml_models(keep: EngineKind) {
         tensor_coreml::unload(tensor_coreml::SLOT_SPAN);
     }
     if keep != EngineKind::ApisrCoreMl {
-        tensor_coreml::unload(tensor_coreml::SLOT_APISR_2X);
+        if keep != EngineKind::MangaJanaiCoreMl {
+            tensor_coreml::unload(tensor_coreml::SLOT_APISR_2X);
+        }
         tensor_coreml::unload(tensor_coreml::SLOT_APISR_4X);
     }
     if keep != EngineKind::MangaJanaiCoreMl {
@@ -380,6 +382,12 @@ pub trait UpscaleEngine: Send + Sync {
     /// Load and warm the model. Default is a no-op for engines without a resident model.
     async fn preheat(&self, _noise: i8) -> Result<(), EngineError> {
         Ok(())
+    }
+
+    /// Load and warm the model for a specific target scale.
+    /// Defaults to `preheat(noise)` for single-scale engines.
+    async fn preheat_for_scale(&self, _scale: ScaleFactor, noise: i8) -> Result<(), EngineError> {
+        self.preheat(noise).await
     }
 }
 

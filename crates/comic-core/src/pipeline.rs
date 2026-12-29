@@ -407,13 +407,9 @@ async fn run_job_inner(
         emit(&m, "enhance", None);
     }
 
-    // 4× 模式（ESRGAN / AnimeVideo / APISR 4×）内部会把输入缩到 2560：stage 阶段直接用同一 cap，
-    // 避免「先 Lanczos 到 4096 编码 PNG、引擎解码后再缩 2560」的双重重采样
-    let input_cap = if crate::estimate::uses_4x_input_cap(params.engine, params.scale.as_u8()) {
-        crate::estimate::ESRGAN_INPUT_CAP
-    } else {
-        cfg.engine_input_max_side
-    };
+    // 与 reader/preview 共用模型最优输入上限，并与 cfg.engine_input_max_side 取较小值
+    let input_cap = crate::job::model_input_cap(params.engine, params.scale, params.preset)
+        .min(cfg.engine_input_max_side);
     params.input_max_side = Some(input_cap);
     let enhance_res = if cfg.use_directory_enhance() {
         info!(

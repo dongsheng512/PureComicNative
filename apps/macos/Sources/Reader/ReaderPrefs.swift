@@ -86,6 +86,9 @@ public struct BookReaderPref: Codable, Sendable, Equatable {
     public var fit: FitMode
     public var view: ReaderViewMode?
     public var coverOffset: Bool
+    public var aiEngineId: String?
+    public var aiScale: Int?
+    public var aiNoise: Int?
 
     public init(
         pageIndex: Int = 0,
@@ -93,7 +96,10 @@ public struct BookReaderPref: Codable, Sendable, Equatable {
         direction: ReadDirection = .ltr,
         fit: FitMode = .screen,
         view: ReaderViewMode? = nil,
-        coverOffset: Bool = false
+        coverOffset: Bool = false,
+        aiEngineId: String? = nil,
+        aiScale: Int? = nil,
+        aiNoise: Int? = nil
     ) {
         self.pageIndex = pageIndex
         self.spread = spread
@@ -101,6 +107,9 @@ public struct BookReaderPref: Codable, Sendable, Equatable {
         self.fit = fit
         self.view = view
         self.coverOffset = coverOffset
+        self.aiEngineId = aiEngineId
+        self.aiScale = aiScale
+        self.aiNoise = aiNoise
     }
 }
 

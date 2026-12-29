@@ -32,7 +32,10 @@ extension ReaderViewModel {
             direction: direction,
             fit: fitMode,
             view: (persistView || hasExplicitViewPref || viewMode == .webtoon) ? viewMode : nil,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            aiEngineId: bookAiEngineId,
+            aiScale: bookAiScale,
+            aiNoise: bookAiNoise
         )
         ReaderPrefsStore.saveBookPref(pref, source: sourcePath)
     }

@@ -207,9 +207,9 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
     let engine_kind = crate::job::parse_engine_kind(
         options
             .and_then(|o| o.engine.as_deref())
-            .unwrap_or("realcugan-coreml"),
+            .unwrap_or("apisr-coreml"),
     )
-    .unwrap_or(comic_engines::EngineKind::RealCuganCoreMl);
+    .unwrap_or(comic_engines::EngineKind::ApisrCoreMl);
     opts.engine = engine_kind;
     opts.normalize_realcugan();
     let engine = match engine_kind {
@@ -262,9 +262,9 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
     h.truncate(8);
     let tta = if opts.tta { "t" } else { "" };
     let scale = opts.scale.as_u8();
-    let cap = reader_input_cap_for_kind(engine_kind, opts.scale);
+    let cap = reader_input_cap_for_kind(engine_kind, opts.scale, opts.preset);
     Ok(format!(
-        "{engine}-{model}-m{h}-s{scale}-n{}{tta}-c{cap}-t{READER_TILE}-j",
+        "{engine}-{model}-m{h}-s{scale}-n{}{tta}-c{cap}-t{READER_TILE}-j-b2",
         opts.noise
     ))
 }
@@ -281,14 +281,14 @@ pub const APISR_2X_INPUT_SIDE: u32 = 1920;
 pub const ESRGAN_INPUT_SIDE: u32 = 1024;
 
 pub fn reader_input_cap(engine: &str) -> u32 {
-    match engine {
-        "realesrgan-coreml" | "esrgan-coreml" | "esrgan-anime" | "animevideo-coreml" => {
-            ESRGAN_INPUT_SIDE
-        }
-        "mangajanai-coreml" | "mangajanai" | "manga-janai" => MANGAJANAI_INPUT_SIDE,
-        "apisr-coreml" | "apisr" => APISR_2X_INPUT_SIDE,
-        _ => MAX_INPUT_SIDE,
-    }
+    let kind =
+        crate::job::parse_engine_kind(engine).unwrap_or(comic_engines::EngineKind::ApisrCoreMl);
+    let scale = match kind {
+        comic_engines::EngineKind::RealEsrganCoreMl
+        | comic_engines::EngineKind::AnimeVideoCoreMl => comic_engines::ScaleFactor::X4,
+        _ => comic_engines::ScaleFactor::X2,
+    };
+    crate::job::model_input_cap(kind, scale, comic_engines::QualityPreset::Balanced)
 }
 /// Explicit tile is faster than auto-0 on typical Apple / discrete GPUs.
 const READER_TILE: u32 = 512;
@@ -534,16 +534,9 @@ pub fn lookup_pages(
 pub fn reader_input_cap_for_kind(
     engine: comic_engines::EngineKind,
     scale: comic_engines::ScaleFactor,
+    preset: comic_engines::QualityPreset,
 ) -> u32 {
-    if crate::estimate::uses_4x_input_cap(engine, scale.as_u8()) {
-        ESRGAN_INPUT_SIDE
-    } else if matches!(engine, comic_engines::EngineKind::MangaJanaiCoreMl) {
-        MANGAJANAI_INPUT_SIDE
-    } else if matches!(engine, comic_engines::EngineKind::ApisrCoreMl) {
-        APISR_2X_INPUT_SIDE
-    } else {
-        MAX_INPUT_SIDE
-    }
+    crate::job::model_input_cap(engine, scale, preset)
 }
 
 fn reader_engine_params(opts: &crate::job::EnhanceOptions) -> comic_engines::EnhanceParams {
@@ -554,9 +547,13 @@ fn reader_engine_params(opts: &crate::job::EnhanceOptions) -> comic_engines::Enh
     params.output_format = Some("jpg".into());
     params.tile_size = Some(READER_TILE);
     params.jobs = Some("2:2:2".into());
-    // Reader cache keeps the 2× of MAX_INPUT_SIDE. Export cap is whole-book only.
+    // Reader cache keeps the model-optimal cap. Export cap is whole-book only.
     params.output_max_side = None;
-    params.input_max_side = Some(reader_input_cap_for_kind(params.engine, params.scale));
+    params.input_max_side = Some(reader_input_cap_for_kind(
+        params.engine,
+        params.scale,
+        params.preset,
+    ));
     params.fast_cache_encode = true;
     params
 }
@@ -664,8 +661,9 @@ fn stage_reader_batch(
     batch_root: PathBuf,
     engine: comic_engines::EngineKind,
     requested: comic_engines::ScaleFactor,
+    preset: comic_engines::QualityPreset,
 ) -> AppResult<StagedGroups> {
-    let cap = reader_input_cap_for_kind(engine, requested);
+    let cap = reader_input_cap_for_kind(engine, requested, preset);
     let mut groups = StagedGroups::new();
     for (i, name, original, dest) in missing {
         let stem = format!("{i:04}");
@@ -794,7 +792,7 @@ async fn enhance_one_page(
     std::fs::create_dir_all(&scratch)?;
     let id = Uuid::new_v4();
     let id_s = id.to_string();
-    let cap = reader_input_cap_for_kind(params.engine, params.scale);
+    let cap = reader_input_cap_for_kind(params.engine, params.scale, params.preset);
     let original_buf = original.to_path_buf();
     let scratch_buf = scratch.clone();
     let stem = id_s.clone();
@@ -910,9 +908,9 @@ pub async fn enhance_pages(
         options
             .as_ref()
             .and_then(|o| o.engine.as_deref())
-            .unwrap_or("realcugan-coreml"),
+            .unwrap_or("apisr-coreml"),
     )
-    .unwrap_or(comic_engines::EngineKind::RealCuganCoreMl);
+    .unwrap_or(comic_engines::EngineKind::ApisrCoreMl);
     opts.normalize_realcugan();
     let params = reader_engine_params(&opts);
     let sig = cache_signature(options.as_ref())?;
@@ -992,8 +990,9 @@ pub async fn enhance_pages(
     let batch_root_stage = batch_root.clone();
     let engine_kind = params.engine;
     let req_scale = params.scale;
+    let preset = params.preset;
     let groups = tokio::task::spawn_blocking(move || {
-        stage_reader_batch(missing, batch_root_stage, engine_kind, req_scale)
+        stage_reader_batch(missing, batch_root_stage, engine_kind, req_scale, preset)
     })
     .await
     .map_err(|e| AppError::internal(format!("stage join: {e}")))??;
@@ -1102,15 +1101,17 @@ mod tests {
     }
 
     #[test]
-    fn signature_defaults_to_realcugan_coreml() {
+    fn signature_defaults_to_apisr_coreml() {
         let a = cache_signature(None).unwrap();
-        assert!(a.starts_with("realcugan-coreml-"), "{a}");
+        assert!(a.starts_with("apisr-coreml-"), "{a}");
+        assert!(a.ends_with("-j-b2"), "{a}");
         let b = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("realesrgan-coreml".into()),
             ..Default::default()
         }))
         .unwrap();
         assert!(b.starts_with("realesrgan-coreml-"), "{b}");
+        assert!(b.ends_with("-j-b2"), "{b}");
         assert_ne!(a, b);
         let remapped = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("realcugan".into()),
@@ -1132,8 +1133,9 @@ mod tests {
         assert!(cug.starts_with("realcugan-coreml-"), "{cug}");
         assert_eq!(
             a.split('-').take(2).collect::<Vec<_>>(),
-            ["realcugan", "coreml"]
+            ["apisr", "coreml"]
         );
+        assert_ne!(a, cug);
         assert_ne!(w2x, cug);
     }
 
@@ -1148,6 +1150,7 @@ mod tests {
         .unwrap();
         assert!(span.starts_with("span-coreml-"), "{span}");
         assert!(span.contains("-s2-n0-c2560-"), "{span}");
+        assert!(span.ends_with("-j-b2"), "{span}");
 
         let mj = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("manga-janai".into()),
@@ -1158,10 +1161,31 @@ mod tests {
         .unwrap();
         assert!(mj.starts_with("mangajanai-coreml-"), "{mj}");
         assert!(mj.contains("-s2-n0-c1600-"), "{mj}");
+        let mj_fast = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("manga-janai".into()),
+            preset: Some("fast".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(mj_fast.contains("-s2-n0-c1280-"), "{mj_fast}");
 
         let apisr_2x = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("apisr".into()),
             scale: Some(2),
+            ..Default::default()
+        }))
+        .unwrap();
+        let apisr_2x_fast = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr".into()),
+            scale: Some(2),
+            preset: Some("fast".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let apisr_2x_quality = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr".into()),
+            scale: Some(2),
+            preset: Some("quality".into()),
             ..Default::default()
         }))
         .unwrap();
@@ -1177,11 +1201,35 @@ mod tests {
             ..Default::default()
         }))
         .unwrap();
+        let apisr_4x_fast = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(4),
+            preset: Some("fast".into()),
+            ..Default::default()
+        }))
+        .unwrap();
+        let apisr_4x_quality = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(4),
+            preset: Some("quality".into()),
+            ..Default::default()
+        }))
+        .unwrap();
         assert!(apisr_2x.starts_with("apisr-coreml-"), "{apisr_2x}");
         assert!(apisr_2x.contains("-s2-n0-c1920-"), "{apisr_2x}");
+        assert!(apisr_2x_fast.contains("-s2-n0-c1600-"), "{apisr_2x_fast}");
+        assert!(
+            apisr_2x_quality.contains("-s2-n0-c2560-"),
+            "{apisr_2x_quality}"
+        );
         assert_eq!(apisr_2x, apisr_3x_clamped);
         assert!(apisr_4x.starts_with("apisr-coreml-"), "{apisr_4x}");
         assert!(apisr_4x.contains("-s4-n0-c1024-"), "{apisr_4x}");
+        assert!(apisr_4x_fast.contains("-s4-n0-c800-"), "{apisr_4x_fast}");
+        assert!(
+            apisr_4x_quality.contains("-s4-n0-c1600-"),
+            "{apisr_4x_quality}"
+        );
         assert_ne!(apisr_2x, apisr_4x);
         assert_ne!(span, mj);
         assert_ne!(span, apisr_2x);
@@ -1189,28 +1237,32 @@ mod tests {
         assert_eq!(
             reader_input_cap_for_kind(
                 comic_engines::EngineKind::SpanCoreMl,
-                comic_engines::ScaleFactor::X2
+                comic_engines::ScaleFactor::X2,
+                comic_engines::QualityPreset::Balanced
             ),
             MAX_INPUT_SIDE
         );
         assert_eq!(
             reader_input_cap_for_kind(
                 comic_engines::EngineKind::MangaJanaiCoreMl,
-                comic_engines::ScaleFactor::X2
+                comic_engines::ScaleFactor::X2,
+                comic_engines::QualityPreset::Balanced
             ),
             MANGAJANAI_INPUT_SIDE
         );
         assert_eq!(
             reader_input_cap_for_kind(
                 comic_engines::EngineKind::ApisrCoreMl,
-                comic_engines::ScaleFactor::X2
+                comic_engines::ScaleFactor::X2,
+                comic_engines::QualityPreset::Balanced
             ),
             APISR_2X_INPUT_SIDE
         );
         assert_eq!(
             reader_input_cap_for_kind(
                 comic_engines::EngineKind::ApisrCoreMl,
-                comic_engines::ScaleFactor::X4
+                comic_engines::ScaleFactor::X4,
+                comic_engines::QualityPreset::Balanced
             ),
             ESRGAN_INPUT_SIDE
         );

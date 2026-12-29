@@ -1,10 +1,12 @@
 //! In-process MangaJaNai 1600p 2× via Core ML (macOS) for B&W screentone manga.
 //!
-//! Includes smart color-page protection: each page is checked with `is_gray_rgb`;
-//! grayscale pages run through `SLOT_MANGAJANAI`, while color pages (covers /
-//! color inserts) are automatically routed to an installed color-preserving 2×
-//! engine in priority order: `APISR 2x` → `SPAN 2x` → `Real-CUGAN 2x` → `Lanczos3`.
+//! Includes smart color-page protection: each page reuses `ctx.src_gray` and, when
+//! non-strict-gray, checks `is_monochrome_or_tinted_manga` so yellowed B&W scans
+//! still run through `SLOT_MANGAJANAI`, while color pages (covers / color inserts /
+//! dual-color highlights) are automatically routed to an installed color-preserving
+//! 2× engine in priority order: `APISR 2x` → `SPAN 2x` → `Real-CUGAN 2x` → `Lanczos3`.
 
+use crate::coreml_runner::InferContext;
 use crate::tensor_coreml::{self, SLOT_APISR_2X, SLOT_MANGAJANAI, SLOT_SPAN};
 use crate::{
     paths, EngineAvailability, EngineError, EngineKind, EngineStatus, EnhanceBatchRequest,
@@ -53,6 +55,7 @@ pub(crate) fn select_color_fallback_route(
 
 fn infer_color_fallback(
     rgb: &RgbImage,
+    blend: bool,
     cancel: &CancellationToken,
 ) -> Result<RgbImage, EngineError> {
     if cancel.is_cancelled() {
@@ -74,13 +77,14 @@ fn infer_color_fallback(
         ColorFallbackRoute::Apisr2x => {
             let p = apisr_2x.expect("checked is_some");
             tensor_coreml::load(SLOT_APISR_2X, &p, "APISR 2x").and_then(|()| {
-                tensor_coreml::enhance_rgb(SLOT_APISR_2X, SCALE, "APISR 2x", rgb, cancel)
+                tensor_coreml::enhance_rgb(SLOT_APISR_2X, SCALE, "APISR 2x", rgb, blend, cancel)
             })
         }
         ColorFallbackRoute::Span2x => {
             let p = span.expect("checked is_some");
-            tensor_coreml::load(SLOT_SPAN, &p, "SPAN")
-                .and_then(|()| tensor_coreml::enhance_rgb(SLOT_SPAN, SCALE, "SPAN", rgb, cancel))
+            tensor_coreml::load(SLOT_SPAN, &p, "SPAN").and_then(|()| {
+                tensor_coreml::enhance_rgb(SLOT_SPAN, SCALE, "SPAN", rgb, blend, cancel)
+            })
         }
         ColorFallbackRoute::RealCugan2x => {
             let p = cugan.expect("checked is_some");
@@ -110,15 +114,24 @@ fn infer_color_fallback(
     }
 }
 
-fn infer_rgb(rgb: &RgbImage, cancel: &CancellationToken) -> Result<RgbImage, EngineError> {
+fn infer_rgb(
+    rgb: &RgbImage,
+    ctx: InferContext,
+    cancel: &CancellationToken,
+) -> Result<RgbImage, EngineError> {
     if cancel.is_cancelled() {
         return Err(EngineError::Cancelled);
     }
-    let is_gray = crate::jpeg_encode::is_gray_rgb(rgb.as_raw(), rgb.width(), rgb.height());
-    if !is_gray {
-        return infer_color_fallback(rgb, cancel);
+    let is_manga_gray = ctx.src_gray
+        || crate::jpeg_encode::is_monochrome_or_tinted_manga(
+            rgb.as_raw(),
+            rgb.width(),
+            rgb.height(),
+        );
+    if !is_manga_gray {
+        return infer_color_fallback(rgb, ctx.blend, cancel);
     }
-    tensor_coreml::enhance_rgb(SLOT_MANGAJANAI, SCALE, "MangaJaNai", rgb, cancel)
+    tensor_coreml::enhance_rgb(SLOT_MANGAJANAI, SCALE, "MangaJaNai", rgb, ctx.blend, cancel)
 }
 
 #[derive(Clone)]
@@ -272,7 +285,15 @@ mod tests {
             img.width(),
             img.height()
         ));
-        let out = infer_rgb(&img, &CancellationToken::new()).unwrap();
+        let out = infer_rgb(
+            &img,
+            InferContext {
+                src_gray: false,
+                blend: true,
+            },
+            &CancellationToken::new(),
+        )
+        .unwrap();
         assert_eq!(out.dimensions(), (128, 96));
         assert!(
             !crate::jpeg_encode::is_gray_rgb(out.as_raw(), out.width(), out.height()),
@@ -333,6 +354,7 @@ mod tests {
             96,
             0,
             false,
+            true,
             &CancellationToken::new(),
             infer_rgb,
         )

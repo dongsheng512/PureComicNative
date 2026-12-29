@@ -19,7 +19,7 @@ mod ffi {
         pub fn comic_tensor_coreml_load(slot: c_int, model_path: *const c_char) -> c_int;
         pub fn comic_tensor_coreml_unload(slot: c_int);
         pub fn comic_tensor_coreml_unload_all();
-        pub fn comic_tensor_coreml_enhance_rgb(
+        pub fn comic_tensor_coreml_enhance_rgb_ex(
             slot: c_int,
             scale: c_int,
             rgb: *const c_uchar,
@@ -30,6 +30,7 @@ mod ffi {
             out_w: *mut c_int,
             out_h: *mut c_int,
             cancel_flag: *const c_int,
+            blend_overlap: c_int,
         ) -> c_int;
     }
 }
@@ -77,6 +78,7 @@ pub(crate) fn enhance_rgb(
     scale: u32,
     label: &str,
     rgb: &RgbImage,
+    blend: bool,
     cancel: &CancellationToken,
 ) -> Result<RgbImage, EngineError> {
     if cancel.is_cancelled() {
@@ -121,7 +123,7 @@ pub(crate) fn enhance_rgb(
 
     #[cfg(target_os = "macos")]
     let rc = unsafe {
-        ffi::comic_tensor_coreml_enhance_rgb(
+        ffi::comic_tensor_coreml_enhance_rgb_ex(
             slot,
             scale as i32,
             rgb.as_raw().as_ptr(),
@@ -132,11 +134,22 @@ pub(crate) fn enhance_rgb(
             &mut ow,
             &mut oh,
             cancel_flag.as_ptr() as *const std::os::raw::c_int,
+            i32::from(blend),
         )
     };
     #[cfg(not(target_os = "macos"))]
     let rc = {
-        let _ = (slot, &out_buf, &ow, &oh, &cancel_flag, &rgb, cap_i32, scale);
+        let _ = (
+            slot,
+            &out_buf,
+            &ow,
+            &oh,
+            &cancel_flag,
+            &rgb,
+            cap_i32,
+            scale,
+            blend,
+        );
         -1
     };
     if let Some(w) = watcher {

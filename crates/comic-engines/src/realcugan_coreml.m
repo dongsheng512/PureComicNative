@@ -1,7 +1,6 @@
 #import <Foundation/Foundation.h>
 #import <CoreML/CoreML.h>
 #import <Accelerate/Accelerate.h>
-#include <Availability.h>
 #include "realcugan_coreml.h"
 #include "coreml_cache.h"
 #include <string.h>
@@ -126,52 +125,37 @@ static int comic_cug_ensure_inputs(MLMultiArrayDataType wantType) {
     return 0;
 }
 
-static void comic_cug_warmup(MLModel *model) {
-    if (!model) {
-        return;
-    }
-    MLMultiArrayDataType wantType = comic_cug_model_input_type(model);
-    if (comic_cug_ensure_inputs(wantType) != 0) {
-        return;
-    }
-    const NSInteger n = g_in0.count;
-    if (g_in0.dataType == MLMultiArrayDataTypeFloat16) {
-        __fp16 *p = (__fp16 *)g_in0.dataPointer;
-        const __fp16 half = (__fp16)0.5f;
-        for (NSInteger i = 0; i < n; i++) {
-            p[i] = half;
-        }
-    } else {
-        float *p = (float *)g_in0.dataPointer;
-        for (NSInteger i = 0; i < n; i++) {
-            p[i] = 0.5f;
-        }
-    }
-    NSError *err = nil;
-    (void)[model predictionFromFeatures:g_feat0 error:&err];
-}
-
 static MLModel *comic_cug_compile_load(NSString *path, NSError **err) {
-    NSURL *url = [NSURL fileURLWithPath:path];
-    NSString *legacy = [path hasSuffix:@".mlpackage"]
-        ? [NSString stringWithFormat:@"%@.i%d.mlmodelc",
-                      [path stringByDeletingPathExtension], kCugIn]
-        : [NSString stringWithFormat:@"%@.i%d.c", path, kCugIn];
-    NSString *parent = [[path stringByDeletingLastPathComponent] lastPathComponent];
-    NSString *leaf = [NSString stringWithFormat:@"%@_%@", parent, legacy.lastPathComponent];
-    BOOL ready = NO;
-    NSURL *dest = comic_coreml_cache_destination(legacy, leaf, &ready);
+    BOOL isDir = NO;
+    BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir];
+    if (!exists) {
+        return nil;
+    }
+
     NSURL *compiled = nil;
-    if (ready) {
-        compiled = dest;
+    NSURL *url = [NSURL fileURLWithPath:path isDirectory:isDir];
+    if ([path hasSuffix:@".mlmodelc"] && isDir) {
+        compiled = url;
     } else {
-        NSURL *tmp = [MLModel compileModelAtURL:url error:err];
-        if (tmp && comic_coreml_store_compiled(tmp, dest)) {
+        NSString *legacy = [path hasSuffix:@".mlpackage"]
+            ? [NSString stringWithFormat:@"%@.i%d.mlmodelc",
+                          [path stringByDeletingPathExtension], kCugIn]
+            : [NSString stringWithFormat:@"%@.i%d.c", path, kCugIn];
+        NSString *parent = [[path stringByDeletingLastPathComponent] lastPathComponent];
+        NSString *leaf = [NSString stringWithFormat:@"%@_%@", parent, legacy.lastPathComponent];
+        BOOL ready = NO;
+        NSURL *dest = comic_coreml_cache_destination(legacy, leaf, &ready);
+        if (ready) {
             compiled = dest;
-        } else if (tmp) {
-            compiled = tmp;
         } else {
-            compiled = url;
+            NSURL *tmp = [MLModel compileModelAtURL:url error:err];
+            if (tmp && comic_coreml_store_compiled(tmp, dest)) {
+                compiled = dest;
+            } else if (tmp) {
+                compiled = tmp;
+            } else {
+                compiled = url;
+            }
         }
     }
     MLModelConfiguration *cfg = [[MLModelConfiguration alloc] init];
@@ -179,16 +163,8 @@ static MLModel *comic_cug_compile_load(NSString *path, NSError **err) {
     if ([cfg respondsToSelector:@selector(setAllowLowPrecisionAccumulationOnGPU:)]) {
         cfg.allowLowPrecisionAccumulationOnGPU = YES;
     }
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    if ([[NSProcessInfo processInfo]
-            isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){15, 0, 0}]) {
-        MLOptimizationHints *hints = cfg.optimizationHints;
-        hints.specializationStrategy = MLSpecializationStrategyFastPrediction;
-        cfg.optimizationHints = hints;
-    }
-#endif
     MLModel *model = comic_coreml_load_model(compiled, cfg, err);
-    if (!model) {
+    if (!model && compiled != url) {
         model = comic_coreml_load_model(url, cfg, err);
     }
     return model;
@@ -235,7 +211,6 @@ int comic_cugan_coreml_load(const char *model_path) {
         g_slot_paths[slot] = [path copy];
         g_model = model;
         g_loaded_path = g_slot_paths[slot];
-        comic_cug_warmup(model);
         [g_lock unlock];
         return 0;
     }
