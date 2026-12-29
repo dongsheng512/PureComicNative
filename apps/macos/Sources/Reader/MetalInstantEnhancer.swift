@@ -205,57 +205,54 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
             cmdBuf.waitUntilCompleted()
             guard cmdBuf.status == .completed else { return nil }
 
-            let outByteCount = rawRowBytes * height
-            var outBytes = Data(count: outByteCount)
-            outBytes.withUnsafeMutableBytes { buf in
-                if let base = buf.baseAddress {
-                    outTex.getBytes(base, bytesPerRow: rawRowBytes, from: region, mipmapLevel: 0)
-                }
-            }
-
             if inputIsGray {
-                let graySpace = CGColorSpaceCreateDeviceGray()
-                var grayBytes = Data(count: width * height)
-                outBytes.withUnsafeBytes { srcBuf in
-                    grayBytes.withUnsafeMutableBytes { dstBuf in
-                        guard let src = srcBuf.bindMemory(to: UInt8.self).baseAddress,
-                              let dst = dstBuf.bindMemory(to: UInt8.self).baseAddress else { return }
-                        let count = width * height
-                        for i in 0..<count {
-                            dst[i] = src[i * 4 + 1]
-                        }
+                let outByteCount = rawRowBytes * height
+                var outBytes = [UInt8](repeating: 0, count: outByteCount)
+                outBytes.withUnsafeMutableBytes { buf in
+                    if let base = buf.baseAddress {
+                        outTex.getBytes(base, bytesPerRow: rawRowBytes, from: region, mipmapLevel: 0)
                     }
                 }
-                guard let provider = CGDataProvider(data: grayBytes as CFData) else { return nil }
-                return CGImage(
+                let graySpace = CGColorSpaceCreateDeviceGray()
+                guard let gctx = CGContext(
+                    data: nil,
                     width: width,
                     height: height,
                     bitsPerComponent: 8,
-                    bitsPerPixel: 8,
-                    bytesPerRow: width,
+                    bytesPerRow: 0,
                     space: graySpace,
-                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-                    provider: provider,
-                    decode: nil,
-                    shouldInterpolate: true,
-                    intent: .defaultIntent
-                )
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ), let dstRaw = gctx.data else {
+                    return nil
+                }
+                let dstPtr = dstRaw.assumingMemoryBound(to: UInt8.self)
+                let dstBpr = gctx.bytesPerRow
+                outBytes.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress else { return }
+                    for y in 0..<height {
+                        let srcRow = src + y * rawRowBytes
+                        let dstRow = dstPtr + y * dstBpr
+                        for x in 0..<width {
+                            dstRow[x] = srcRow[x * 4 + 1]
+                        }
+                    }
+                }
+                return gctx.makeImage()
             }
 
-            guard let provider = CGDataProvider(data: outBytes as CFData) else { return nil }
-            return CGImage(
+            guard let outCtx = CGContext(
+                data: nil,
                 width: width,
                 height: height,
                 bitsPerComponent: 8,
-                bitsPerPixel: 32,
-                bytesPerRow: rawRowBytes,
+                bytesPerRow: 0,
                 space: colorSpace,
-                bitmapInfo: CGBitmapInfo(rawValue: bitmapInfo),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-            )
+                bitmapInfo: bitmapInfo
+            ), let dst = outCtx.data else {
+                return nil
+            }
+            outTex.getBytes(dst, bytesPerRow: outCtx.bytesPerRow, from: region, mipmapLevel: 0)
+            return outCtx.makeImage()
         }
     }
 }

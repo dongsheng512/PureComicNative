@@ -35,8 +35,9 @@ public enum ImageIODecoder {
     }
 
     /// Decode a CGImage downsampled to `maxPixelSize` using Apple ImageIO.
-    /// Disables ImageIO/CoreGraphics global caching (`libcache`) by materializing
-    /// into an owned `Data`-backed `CGImage` so evicted pages free immediately.
+    /// Materializes into a CoreGraphics-managed bitmap context (`CGContext(data: nil)`
+    /// + `makeImage()`) to avoid both ImageIO/CoreGraphics `libcache` retention and
+    /// `CGDataProvider(data:)` `SM=COW` non-purgeable retention in `DefaultPurgeableMallocZone`.
     /// When `compactGrayscale` is true, strictly monochrome images (no color or
     /// yellowed tint) are compacted to 8-bit grayscale (1 byte/px, 4× smaller).
     public static func decodeThumbnailCGImage(
@@ -67,145 +68,114 @@ public enum ImageIODecoder {
         }
     }
 
-    /// Draw `cg` once into a caller-owned `Data`-backed `CGImage` so ImageIO / CoreGraphics
-    /// cannot retain the bitmap in its process-wide `libcache` after eviction.
+    /// Draw `cg` once into a CoreGraphics-managed bitmap context (`CGContext(data: nil)`
+    /// + `makeImage()`) to avoid both ImageIO/CoreGraphics `libcache` retention and
+    /// `CGDataProvider(data:)` `SM=COW` non-purgeable retention in `DefaultPurgeableMallocZone`.
     public static func materializeOwnedCGImage(_ cg: CGImage, compactGrayscale: Bool = true) -> CGImage? {
         let width = cg.width
         let height = cg.height
         guard width > 0, height > 0 else { return nil }
 
-        // Native monochrome input: decode straight into 8-bit grayscale Data.
+        // Native monochrome input: decode straight into 8-bit grayscale context.
         if compactGrayscale && (cg.bitsPerPixel <= 8 || cg.colorSpace?.model == .monochrome) {
             return renderGrayscaleOwned(cg, width: width, height: height)
         }
 
-        // Single-pass decode into owned 32-bit BGRA Data (native Core Animation format).
-        let rowBytes = width * 4
-        let byteCount = rowBytes * height
+        // Single-pass decode into a CoreGraphics-managed 32-bit BGRA bitmap context
+        // (native Core Animation format, purgeable/reclaimable without SM=COW retention).
         let srgb = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         let bgraInfo = CGBitmapInfo.byteOrder32Little.rawValue | CGImageAlphaInfo.premultipliedFirst.rawValue
-        var bgraData = Data(count: byteCount)
-        let drawn = bgraData.withUnsafeMutableBytes { buf -> Bool in
-            guard let base = buf.baseAddress,
-                  let ctx = CGContext(
-                      data: base,
-                      width: width,
-                      height: height,
-                      bitsPerComponent: 8,
-                      bytesPerRow: rowBytes,
-                      space: srgb,
-                      bitmapInfo: bgraInfo
-                  ) else {
-                return false
-            }
-            ctx.interpolationQuality = .none
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn else { return nil }
-
-        // If strictly monochrome (e.g. grayscale manga saved as RGB JPEG), compact BGRA -> Gray8
-        // in memory from the already-decoded buffer (zero extra ImageIO decode) and drop BGRA.
-        if compactGrayscale && isStrictlyGrayscaleBGRA(bgraData, pixelCount: width * height, tolerance: 4) {
-            let grayCount = width * height
-            var grayData = Data(count: grayCount)
-            bgraData.withUnsafeBytes { srcBuf in
-                grayData.withUnsafeMutableBytes { dstBuf in
-                    guard let src = srcBuf.bindMemory(to: UInt8.self).baseAddress,
-                          let dst = dstBuf.bindMemory(to: UInt8.self).baseAddress else { return }
-                    for i in 0..<grayCount {
-                        // BGRA layout: green channel at offset +1 is accurate luma for grayscale.
-                        dst[i] = src[i * 4 + 1]
-                    }
-                }
-            }
-            let graySpace = CGColorSpaceCreateDeviceGray()
-            guard let provider = CGDataProvider(data: grayData as CFData) else { return nil }
-            return CGImage(
-                width: width,
-                height: height,
-                bitsPerComponent: 8,
-                bitsPerPixel: 8,
-                bytesPerRow: width,
-                space: graySpace,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-                provider: provider,
-                decode: nil,
-                shouldInterpolate: true,
-                intent: .defaultIntent
-            )
-        }
-
-        guard let provider = CGDataProvider(data: bgraData as CFData) else { return nil }
-        return CGImage(
+        guard let ctx = CGContext(
+            data: nil,
             width: width,
             height: height,
             bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: rowBytes,
+            bytesPerRow: 0,
             space: srgb,
-            bitmapInfo: CGBitmapInfo(rawValue: bgraInfo),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
+            bitmapInfo: bgraInfo
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .none
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+
+        // If strictly monochrome (e.g. grayscale manga saved as RGB JPEG), compact BGRA -> Gray8
+        // in memory from the already-decoded buffer (zero extra ImageIO decode).
+        if compactGrayscale,
+           let srcRaw = ctx.data {
+            let srcPtr = srcRaw.assumingMemoryBound(to: UInt8.self)
+            let srcBpr = ctx.bytesPerRow
+            if isStrictlyGrayscaleBGRA(srcPtr, width: width, height: height, bytesPerRow: srcBpr, tolerance: 4) {
+                let graySpace = CGColorSpaceCreateDeviceGray()
+                if let gctx = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: graySpace,
+                    bitmapInfo: CGImageAlphaInfo.none.rawValue
+                ), let dstRaw = gctx.data {
+                    let dstPtr = dstRaw.assumingMemoryBound(to: UInt8.self)
+                    let dstBpr = gctx.bytesPerRow
+                    for y in 0..<height {
+                        let srcRow = srcPtr + y * srcBpr
+                        let dstRow = dstPtr + y * dstBpr
+                        for x in 0..<width {
+                            // BGRA layout: green channel at offset +1 is accurate luma for grayscale.
+                            dstRow[x] = srcRow[x * 4 + 1]
+                        }
+                    }
+                    return gctx.makeImage()
+                }
+            }
+        }
+
+        return ctx.makeImage()
     }
 
     private static func renderGrayscaleOwned(_ cg: CGImage, width: Int, height: Int) -> CGImage? {
         let graySpace = CGColorSpaceCreateDeviceGray()
-        var grayData = Data(count: width * height)
-        let drawn = grayData.withUnsafeMutableBytes { buf -> Bool in
-            guard let base = buf.baseAddress,
-                  let ctx = CGContext(
-                      data: base,
-                      width: width,
-                      height: height,
-                      bitsPerComponent: 8,
-                      bytesPerRow: width,
-                      space: graySpace,
-                      bitmapInfo: CGImageAlphaInfo.none.rawValue
-                  ) else {
-                return false
-            }
-            ctx.interpolationQuality = .none
-            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
-            return true
-        }
-        guard drawn, let provider = CGDataProvider(data: grayData as CFData) else { return nil }
-        return CGImage(
+        guard let ctx = CGContext(
+            data: nil,
             width: width,
             height: height,
             bitsPerComponent: 8,
-            bitsPerPixel: 8,
-            bytesPerRow: width,
+            bytesPerRow: 0,
             space: graySpace,
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: true,
-            intent: .defaultIntent
-        )
+            bitmapInfo: CGImageAlphaInfo.none.rawValue
+        ) else {
+            return nil
+        }
+        ctx.interpolationQuality = .none
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return ctx.makeImage()
     }
 
-    private static func isStrictlyGrayscaleBGRA(_ data: Data, pixelCount: Int, tolerance: Int) -> Bool {
-        guard pixelCount > 0 else { return false }
+    private static func isStrictlyGrayscaleBGRA(
+        _ base: UnsafePointer<UInt8>,
+        width: Int,
+        height: Int,
+        bytesPerRow: Int,
+        tolerance: Int
+    ) -> Bool {
+        let pixelCount = width * height
+        guard pixelCount > 0, width > 0, height > 0 else { return false }
         let step = max(1, pixelCount / 2048)
-        return data.withUnsafeBytes { buf -> Bool in
-            guard let ptr = buf.bindMemory(to: UInt8.self).baseAddress else { return false }
-            var idx = 0
-            while idx < pixelCount {
-                let off = idx * 4
-                let b = Int(ptr[off])
-                let g = Int(ptr[off + 1])
-                let r = Int(ptr[off + 2])
-                if max(r, max(g, b)) - min(r, min(g, b)) > tolerance {
-                    return false
-                }
-                idx += step
+        var idx = 0
+        while idx < pixelCount {
+            let y = idx / width
+            let x = idx % width
+            let off = y * bytesPerRow + x * 4
+            let b = Int(base[off])
+            let g = Int(base[off + 1])
+            let r = Int(base[off + 2])
+            if max(r, max(g, b)) - min(r, min(g, b)) > tolerance {
+                return false
             }
-            return true
+            idx += step
         }
+        return true
     }
 
     /// Decode an NSImage downsampled to `maxPixelSize` using Apple ImageIO.
