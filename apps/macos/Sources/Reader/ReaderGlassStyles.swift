@@ -3,6 +3,15 @@ import DaemonClient
 import DesignSystem
 import SwiftUI
 
+public enum ReaderPopoverSurface {
+    public static func backgroundColor(onDark: Bool) -> NSColor {
+        if onDark {
+            return NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 0.94)
+        }
+        return NSColor(srgbRed: 0.97, green: 0.97, blue: 0.98, alpha: 0.96)
+    }
+}
+
 extension View {
     @ViewBuilder
     func readerAdaptiveGlassCapsule(onDark: Bool, interactive: Bool = true, accentTint: Bool = false) -> some View {
@@ -65,9 +74,7 @@ extension View {
             .foregroundStyle(.primary)
             .background(PopoverWindowAppearanceView(isDark: onDark))
             .presentationBackground(
-                onDark
-                    ? AnyShapeStyle(Color(nsColor: NSColor(srgbRed: 0.11, green: 0.11, blue: 0.13, alpha: 0.92)))
-                    : AnyShapeStyle(.regularMaterial)
+                Color(nsColor: ReaderPopoverSurface.backgroundColor(onDark: onDark))
             )
             .environment(\.colorScheme, onDark ? .dark : .light)
             .preferredColorScheme(onDark ? .dark : .light)
@@ -89,13 +96,22 @@ struct PopoverWindowAppearanceView: NSViewRepresentable {
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             applyAppearance()
+            DispatchQueue.main.async { [weak self] in
+                self?.applyAppearance()
+            }
         }
 
         func applyAppearance() {
-            guard let window else { return }
             let target = NSAppearance(named: isDark ? .darkAqua : .aqua)
+            if appearance?.name != target?.name {
+                appearance = target
+            }
+            guard let window else { return }
             if window.appearance?.name != target?.name {
                 window.appearance = target
+            }
+            if window.contentView?.appearance?.name != target?.name {
+                window.contentView?.appearance = target
             }
         }
     }

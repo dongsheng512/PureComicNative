@@ -651,4 +651,26 @@ struct ReaderViewModelTests {
         #expect(classified)
         #expect(vm.detectedContentKind == .monochrome)
     }
+
+    @Test("ReaderPopoverSurface maintains explicit high-contrast luminance on light and dark canvases")
+    func readerPopoverSurfaceContrast() {
+        func relativeLuminance(_ color: NSColor) -> Double {
+            let srgb = color.usingColorSpace(.sRGB)!
+            func lin(_ c: CGFloat) -> Double {
+                let v = Double(c)
+                return v <= 0.03928 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+            }
+            return 0.2126 * lin(srgb.redComponent) + 0.7152 * lin(srgb.greenComponent) + 0.0722 * lin(srgb.blueComponent)
+        }
+
+        let lightBg = relativeLuminance(ReaderPopoverSurface.backgroundColor(onDark: false))
+        let darkBg = relativeLuminance(ReaderPopoverSurface.backgroundColor(onDark: true))
+        #expect(lightBg >= 0.9)
+        #expect(darkBg <= 0.05)
+
+        let darkText = relativeLuminance(NSColor(srgbRed: 0.12, green: 0.12, blue: 0.14, alpha: 1.0))
+        let lightText = relativeLuminance(NSColor(srgbRed: 0.95, green: 0.95, blue: 0.96, alpha: 1.0))
+        #expect((lightBg + 0.05) / (darkText + 0.05) >= 10.0)
+        #expect((lightText + 0.05) / (darkBg + 0.05) >= 10.0)
+    }
 }
