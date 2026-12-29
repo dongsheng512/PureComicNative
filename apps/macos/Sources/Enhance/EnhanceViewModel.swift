@@ -45,7 +45,7 @@ public final class EnhanceViewModel {
     // Studio State
     public var sourcePath: String = ""
     public var outputDir: String = ""
-    public var selectedEngineId: String = "realcugan-coreml"
+    public var selectedEngineId: String = "apisr-coreml"
     public var preset: String = "balanced"
     public var scale: UInt8 = 2
     public var noiseLevel: Int8 = 0

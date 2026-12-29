@@ -43,32 +43,28 @@ public struct EngineProfile: Identifiable, Equatable, Sendable {
 
 public enum EngineCatalog {
     public static let goldenOrder: [String] = [
-        "realcugan-coreml",
-        "span-coreml",
         "apisr-coreml",
         "mangajanai-coreml",
-        "animevideo-coreml",
-        "realesrgan-coreml",
+        "span-coreml",
+        "realcugan-coreml",
     ]
 
     public static func normalizeEngineId(_ raw: String?) -> String {
-        guard let raw else { return "realcugan-coreml" }
+        guard let raw else { return "apisr-coreml" }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "", "auto", "realcugan", "realcugan-coreml", "realcugan_coreml",
-             "waifu2x", "waifu2x-coreml", "waifu2x_coreml", "coreml":
-            return "realcugan-coreml"
-        case "span-coreml", "span", "hfa2kspan":
-            return "span-coreml"
-        case "apisr-coreml", "apisr":
+        case "", "auto", "apisr-coreml", "apisr",
+             "realesrgan", "realesrgan-coreml", "esrgan-coreml", "esrgan-anime":
             return "apisr-coreml"
         case "mangajanai-coreml", "mangajanai", "manga-janai":
             return "mangajanai-coreml"
-        case "animevideo", "animevideo-coreml", "avd":
-            return "animevideo-coreml"
-        case "realesrgan", "realesrgan-coreml", "esrgan-coreml", "esrgan-anime":
-            return "realesrgan-coreml"
+        case "span-coreml", "span", "hfa2kspan",
+             "animevideo", "animevideo-coreml", "avd":
+            return "span-coreml"
+        case "realcugan", "realcugan-coreml", "realcugan_coreml",
+             "waifu2x", "waifu2x-coreml", "waifu2x_coreml", "coreml":
+            return "realcugan-coreml"
         default:
-            return goldenOrder.contains(raw) ? raw : "realcugan-coreml"
+            return goldenOrder.contains(raw) ? raw : "apisr-coreml"
         }
     }
 
@@ -101,30 +97,6 @@ public enum EngineCatalog {
 
     private static func buildProfile(id: String, info: EngineInfo?) -> EngineProfile {
         switch id {
-        case "span-coreml":
-            let scales = info?.scales.isEmpty == false ? info!.scales : [2]
-            return EngineProfile(
-                id: id,
-                displayName: "SPAN 2×",
-                subtitle: "2× 极速保真 · 0.8MB ANE 亚秒出图",
-                recommended: false,
-                available: info?.available ?? true,
-                detail: info?.detail ?? "",
-                scales: scales,
-                noiseOptions: []
-            )
-        case "apisr-coreml":
-            let scales = info?.scales.isEmpty == false ? info!.scales : [2, 4]
-            return EngineProfile(
-                id: id,
-                displayName: "APISR",
-                subtitle: "2×/4× 彩漫精修 · 线条锐利无油画感",
-                recommended: false,
-                available: info?.available ?? true,
-                detail: info?.detail ?? "",
-                scales: scales,
-                noiseOptions: []
-            )
         case "mangajanai-coreml":
             let scales = info?.scales.isEmpty == false ? info!.scales : [2]
             return EngineProfile(
@@ -137,42 +109,42 @@ public enum EngineCatalog {
                 scales: scales,
                 noiseOptions: []
             )
-        case "animevideo-coreml":
-            let scales = info?.scales.isEmpty == false ? info!.scales : [4]
+        case "span-coreml":
+            let scales = info?.scales.isEmpty == false ? info!.scales : [2]
             return EngineProfile(
                 id: id,
-                displayName: "AnimeVideo v3",
-                subtitle: "4× 极速超清 · 轻量高速模型",
+                displayName: "SPAN 2×",
+                subtitle: "2× 极速原味 · 保留水彩纸纹与笔触",
                 recommended: false,
                 available: info?.available ?? true,
                 detail: info?.detail ?? "",
                 scales: scales,
                 noiseOptions: []
             )
-        case "realesrgan-coreml":
-            let scales = info?.scales.isEmpty == false ? info!.scales : [4]
-            return EngineProfile(
-                id: id,
-                displayName: "Real-ESRGAN 6B",
-                subtitle: "4× 极致重绘 · 老旧模糊扫图精修",
-                recommended: false,
-                available: info?.available ?? true,
-                detail: info?.detail ?? "",
-                scales: scales,
-                noiseOptions: []
-            )
-        default:
+        case "realcugan-coreml":
             let scales = info?.scales.isEmpty == false ? info!.scales : [2]
             let noiseOptions = parseNoiseOptions(from: info?.models ?? [])
             return EngineProfile(
                 id: "realcugan-coreml",
                 displayName: "Real-CUGAN",
-                subtitle: "2× 护网点主力 · 线条锐利自然",
-                recommended: true,
+                subtitle: "2× 4档可调去噪 · 重度脏图/压纹修复",
+                recommended: false,
                 available: info?.available ?? true,
                 detail: info?.detail ?? "",
                 scales: scales,
                 noiseOptions: noiseOptions
+            )
+        default:
+            let scales = info?.scales.isEmpty == false ? info!.scales : [2, 4]
+            return EngineProfile(
+                id: "apisr-coreml",
+                displayName: "APISR",
+                subtitle: "2×/4× 通用精修主力 · 线条锐利自然",
+                recommended: true,
+                available: info?.available ?? true,
+                detail: info?.detail ?? "",
+                scales: scales,
+                noiseOptions: []
             )
         }
     }

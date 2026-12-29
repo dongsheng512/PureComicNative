@@ -16,11 +16,16 @@ VERSION="${VERSION:-0.5.0}"
 ARCH="$(uname -m)"
 TP="$ROOT/third_party"
 
-echo "==> [1/6] Verifying 3 Golden Core ML models in $TP..."
-for model_dir in realcugan-coreml realesrgan-coreml animevideo-coreml; do
-  if [[ ! -d "$TP/$model_dir" ]] || [[ -z "$(ls -A "$TP/$model_dir" 2>/dev/null || true)" ]]; then
+echo "==> [1/6] Verifying Golden 4 Core ML models in $TP..."
+for model_dir in apisr-coreml mangajanai-coreml span-coreml realcugan-coreml; do
+  if [[ ! -d "$TP/$model_dir" ]] || ! find "$TP/$model_dir" -mindepth 1 -maxdepth 1 \( -name '*.mlmodelc' -o -name '*.mlpackage' \) | grep -q .; then
     echo "缺少 Core ML 模型: $TP/$model_dir" >&2
-    echo "请先运行 ./scripts/fetch-${model_dir}.sh" >&2
+    if [[ "$model_dir" == "realcugan-coreml" ]]; then
+      echo "请先运行 ./scripts/fetch-realcugan-coreml.sh" >&2
+    else
+      target="${model_dir%-coreml}"
+      echo "请先运行 ./scripts/fetch-nextgen-coreml.sh $target" >&2
+    fi
     exit 1
   fi
 done
@@ -62,16 +67,9 @@ if [[ -f "$TP/NOTICE" ]]; then
   cp "$TP/NOTICE" "$RES_TP/NOTICE"
 fi
 
-for model_dir in realcugan-coreml realesrgan-coreml animevideo-coreml; do
-  mkdir -p "$RES_TP/$model_dir"
-  cp -R "$TP/$model_dir/." "$RES_TP/$model_dir/"
-done
-
-for model_dir in span-coreml apisr-coreml mangajanai-coreml; do
+# Pack only .mlmodelc (fallback to .mlpackage if uncompiled) for Golden 4 models
+for model_dir in apisr-coreml mangajanai-coreml span-coreml realcugan-coreml; do
   src_dir="$TP/$model_dir"
-  if [[ ! -d "$src_dir" ]]; then
-    continue
-  fi
   copied=()
   while IFS= read -r -d '' entry; do
     name="$(basename "$entry")"
@@ -81,7 +79,7 @@ for model_dir in span-coreml apisr-coreml mangajanai-coreml; do
       copied+=("$name")
     elif [[ "$name" == *.mlpackage ]]; then
       stem="${name%.mlpackage}"
-      if [[ -d "$src_dir/${stem}.mlmodelc" ]]; then
+      if [[ -d "$src_dir/${stem}.mlmodelc" ]] || find "$src_dir" -mindepth 1 -maxdepth 1 -name "${stem}.*.mlmodelc" | grep -q .; then
         continue
       fi
       mkdir -p "$RES_TP/$model_dir"
@@ -90,9 +88,10 @@ for model_dir in span-coreml apisr-coreml mangajanai-coreml; do
     fi
   done < <(find "$src_dir" -mindepth 1 -maxdepth 1 \( -name '*.mlmodelc' -o -name '*.mlpackage' \) -print0 | sort -z)
   if (( ${#copied[@]} > 0 )); then
-    echo "    + 可选模型 $model_dir: ${copied[*]}"
+    echo "    + 黄金模型 $model_dir: ${copied[*]}"
   else
-    echo "    - 跳过可选模型 $model_dir (未检测到 .mlmodelc / .mlpackage)"
+    echo "缺少可打包的 Core ML 模型文件: $src_dir" >&2
+    exit 1
   fi
 done
 

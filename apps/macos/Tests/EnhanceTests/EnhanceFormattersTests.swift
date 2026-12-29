@@ -75,27 +75,28 @@ struct EnhanceFormattersTests {
 
         let profiles = EngineCatalog.profiles(from: raw)
         #expect(profiles.map(\.id) == [
-            "realcugan-coreml",
-            "span-coreml",
             "apisr-coreml",
             "mangajanai-coreml",
-            "animevideo-coreml",
-            "realesrgan-coreml",
+            "span-coreml",
+            "realcugan-coreml",
         ])
 
-        // Legacy & new aliases
-        #expect(EngineCatalog.normalizeEngineId("waifu2x-coreml") == "realcugan-coreml")
-        #expect(EngineCatalog.normalizeEngineId("realcugan") == "realcugan-coreml")
-        #expect(EngineCatalog.normalizeEngineId("auto") == "realcugan-coreml")
-        #expect(EngineCatalog.normalizeEngineId("animevideo-coreml") == "animevideo-coreml")
-        #expect(EngineCatalog.normalizeEngineId("span-coreml") == "span-coreml")
-        #expect(EngineCatalog.normalizeEngineId("span") == "span-coreml")
-        #expect(EngineCatalog.normalizeEngineId("hfa2kspan") == "span-coreml")
+        // Legacy migrations & new aliases (Golden 4 lineup)
+        #expect(EngineCatalog.normalizeEngineId("auto") == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("apisr-coreml") == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("apisr") == "apisr-coreml")
+        #expect(EngineCatalog.normalizeEngineId("realesrgan-coreml") == "apisr-coreml")
+        #expect(EngineCatalog.normalizeEngineId("realesrgan") == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("mangajanai-coreml") == "mangajanai-coreml")
         #expect(EngineCatalog.normalizeEngineId("mangajanai") == "mangajanai-coreml")
         #expect(EngineCatalog.normalizeEngineId("manga-janai") == "mangajanai-coreml")
+        #expect(EngineCatalog.normalizeEngineId("span-coreml") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("span") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("hfa2kspan") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("animevideo-coreml") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("animevideo") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("waifu2x-coreml") == "realcugan-coreml")
+        #expect(EngineCatalog.normalizeEngineId("realcugan") == "realcugan-coreml")
 
         let cugan = EngineCatalog.profile(id: "realcugan-coreml", in: raw)
         #expect(cugan.clampedScale(4) == 2)
@@ -124,45 +125,48 @@ struct EnhanceFormattersTests {
         #expect(mangajanai.clampedScale(4) == 2)
         #expect(!mangajanai.supportsNoise)
 
-        let esrgan = EngineCatalog.profile(id: "realesrgan-coreml", in: raw)
-        #expect(esrgan.clampedScale(2) == 4)
-        #expect(!esrgan.supportsNoise)
-        #expect(esrgan.clampedNoise(1) == nil)
+        let esrganMigrated = EngineCatalog.profile(id: "realesrgan-coreml", in: raw)
+        #expect(esrganMigrated.id == "apisr-coreml")
+        #expect(esrganMigrated.scales == [2, 4])
+        #expect(!esrganMigrated.supportsNoise)
+        #expect(esrganMigrated.clampedNoise(1) == nil)
     }
 
     @Test("EngineCatalog filters unavailable engines, falls back cleanly when empty or all unavailable")
     func engineCatalogAvailabilityFiltering() throws {
-        // Empty list returns default 6 profiles in goldenOrder
+        // Empty list returns default Golden 4 profiles in goldenOrder
         let offline = EngineCatalog.profiles(from: [])
         #expect(offline.map(\.id) == EngineCatalog.goldenOrder)
+        #expect(offline.count == 4)
         #expect(offline.allSatisfy { $0.available })
 
-        // Partial availability returns only available engines present in rawEngines
+        // Partial availability returns only available Golden 4 engines present in rawEngines
         let partialJson = """
         [
           {"id":"realcugan-coreml","label":"Real-CUGAN","available":true,"detail":"","scales":[2],"models":[]},
           {"id":"span-coreml","label":"SPAN","available":false,"detail":"missing model","scales":[2],"models":[]},
           {"id":"apisr-coreml","label":"APISR","available":true,"detail":"","scales":[2,4],"models":[]},
-          {"id":"mangajanai-coreml","label":"MangaJaNai","available":false,"detail":"not installed","scales":[2],"models":[]}
+          {"id":"mangajanai-coreml","label":"MangaJaNai","available":false,"detail":"not installed","scales":[2],"models":[]},
+          {"id":"animevideo-coreml","label":"AnimeVideo","available":true,"detail":"","scales":[4],"models":[]}
         ]
         """
         let partialRaw = try JSONDecoder().decode([EngineInfo].self, from: Data(partialJson.utf8))
         let partialProfiles = EngineCatalog.profiles(from: partialRaw)
-        #expect(partialProfiles.map(\.id) == ["realcugan-coreml", "apisr-coreml"])
+        #expect(partialProfiles.map(\.id) == ["apisr-coreml", "realcugan-coreml"])
 
-        // All unavailable falls back to showing them in goldenOrder with reasons intact
+        // All unavailable falls back to showing Golden 4 entries in goldenOrder with reasons intact
         let unavailJson = """
         [
-          {"id":"realesrgan-coreml","label":"Real-ESRGAN","available":false,"detail":"missing esrgan","scales":[4],"models":[]},
+          {"id":"apisr-coreml","label":"APISR","available":false,"detail":"missing apisr","scales":[2,4],"models":[]},
           {"id":"span-coreml","label":"SPAN","available":false,"detail":"missing span","scales":[2],"models":[]}
         ]
         """
         let unavailRaw = try JSONDecoder().decode([EngineInfo].self, from: Data(unavailJson.utf8))
         let unavailProfiles = EngineCatalog.profiles(from: unavailRaw)
-        #expect(unavailProfiles.map(\.id) == ["span-coreml", "realesrgan-coreml"])
+        #expect(unavailProfiles.map(\.id) == ["apisr-coreml", "span-coreml"])
         #expect(unavailProfiles.allSatisfy { !$0.available })
-        #expect(unavailProfiles[0].detail == "missing span")
-        #expect(unavailProfiles[1].detail == "missing esrgan")
+        #expect(unavailProfiles[0].detail == "missing apisr")
+        #expect(unavailProfiles[1].detail == "missing span")
     }
 
     @MainActor
