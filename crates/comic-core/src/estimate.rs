@@ -44,9 +44,18 @@ pub struct DiskEstimate {
 const DEFAULT_PAGE: (u32, u32) = (1200, 1800);
 /// 抽样几页来代表整本（够稳且几乎不耗时）
 const SAMPLE_PAGES: usize = 5;
-/// Real-ESRGAN 的输入长边上限，与 pipeline.rs 的 input_cap 一致
-/// （AnimeVideo 走 cfg.engine_input_max_side，见 model_bytes）
-const ESRGAN_INPUT_CAP: u32 = 2560;
+/// 4× Core ML 模式的输入长边上限（Real-ESRGAN / AnimeVideo / APISR 4×），
+/// 与 pipeline.rs 的 input_cap 一致；2× 模式走 cfg.engine_input_max_side。
+pub(crate) const ESRGAN_INPUT_CAP: u32 = 2560;
+
+/// Returns true when the `(engine, scale)` combination runs in 4× mode and
+/// should use the tighter 4× input cap rather than the 2× cap.
+pub(crate) fn uses_4x_input_cap(engine: EngineKind, scale: u8) -> bool {
+    matches!(
+        engine,
+        EngineKind::RealEsrganCoreMl | EngineKind::AnimeVideoCoreMl
+    ) || (engine == EngineKind::ApisrCoreMl && scale == 4)
+}
 /// 源页 bpp → 输出 JPEG bpp 的效率系数（本项目的编码器略优于源编码器）
 const JPEG_EFFICIENCY: f64 = 0.9;
 /// bpp 夹取区间：防止一张纯色页或极端彩页把整本估算带飞
@@ -239,11 +248,8 @@ fn model_bytes(
     let pages_f = f64::from(page_count);
     let scale = u64::from(params.scale.max(1));
 
-    // 与 pipeline.rs 相同的输入上限：4× 引擎（Real-ESRGAN / AnimeVideo）用 2560，其余用配置值
-    let cap = if matches!(
-        params.engine,
-        EngineKind::RealEsrganCoreMl | EngineKind::AnimeVideoCoreMl
-    ) {
+    // 与 pipeline.rs 相同的输入上限：4× 模式（Real-ESRGAN / AnimeVideo / APISR 4×）用 2560，其余 2× 模式用配置值
+    let cap = if uses_4x_input_cap(params.engine, params.scale) {
         ESRGAN_INPUT_CAP
     } else {
         cfg.engine_input_max_side.max(1)
@@ -790,6 +796,9 @@ mod tests {
             EngineKind::RealEsrganCoreMl,
             EngineKind::AnimeVideoCoreMl,
             EngineKind::Waifu2xCoreMl,
+            EngineKind::SpanCoreMl,
+            EngineKind::ApisrCoreMl,
+            EngineKind::MangaJanaiCoreMl,
         ] {
             let jpeg_params = EstimateParams {
                 scale: 2,
@@ -820,5 +829,78 @@ mod tests {
                 b_png.work
             );
         }
+    }
+
+    #[test]
+    fn apisr_cap_depends_on_scale() {
+        let cfg = cfg_with_cap(4096);
+        let s = sample(4000, 6000, 40_000_000);
+        let span_2x = model_bytes(
+            &s,
+            EstimateParams {
+                engine: EngineKind::SpanCoreMl,
+                scale: 2,
+                image_format: ImageFormat::Jpeg,
+                ..Default::default()
+            },
+            10,
+            &cfg,
+        );
+        let mj_2x = model_bytes(
+            &s,
+            EstimateParams {
+                engine: EngineKind::MangaJanaiCoreMl,
+                scale: 2,
+                image_format: ImageFormat::Jpeg,
+                ..Default::default()
+            },
+            10,
+            &cfg,
+        );
+        let apisr_2x = model_bytes(
+            &s,
+            EstimateParams {
+                engine: EngineKind::ApisrCoreMl,
+                scale: 2,
+                image_format: ImageFormat::Jpeg,
+                ..Default::default()
+            },
+            10,
+            &cfg,
+        );
+        let apisr_4x = model_bytes(
+            &s,
+            EstimateParams {
+                engine: EngineKind::ApisrCoreMl,
+                scale: 4,
+                image_format: ImageFormat::Jpeg,
+                ..Default::default()
+            },
+            10,
+            &cfg,
+        );
+        let esrgan_4x = model_bytes(
+            &s,
+            EstimateParams {
+                engine: EngineKind::RealEsrganCoreMl,
+                scale: 4,
+                image_format: ImageFormat::Jpeg,
+                ..Default::default()
+            },
+            10,
+            &cfg,
+        );
+
+        assert!(uses_4x_input_cap(EngineKind::ApisrCoreMl, 4));
+        assert!(!uses_4x_input_cap(EngineKind::ApisrCoreMl, 2));
+        assert!(!uses_4x_input_cap(EngineKind::SpanCoreMl, 2));
+        assert!(!uses_4x_input_cap(EngineKind::MangaJanaiCoreMl, 2));
+
+        // 2× modes share cfg.engine_input_max_side (4096) and produce identical estimates.
+        assert_eq!(apisr_2x, span_2x);
+        assert_eq!(apisr_2x, mj_2x);
+        // 4× APISR matches Real-ESRGAN's 2560 cap and differs from 2× APISR.
+        assert_eq!(apisr_4x, esrgan_4x);
+        assert_ne!(apisr_4x.output, apisr_2x.output);
     }
 }

@@ -203,23 +203,39 @@ pub struct EnhanceCacheClearResult {
 }
 
 pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String> {
-    let opts = options_from_dto(options.cloned())?;
-    let engine = match crate::job::parse_engine_kind(
+    let mut opts = options_from_dto(options.cloned())?;
+    let engine_kind = crate::job::parse_engine_kind(
         options
             .and_then(|o| o.engine.as_deref())
             .unwrap_or("realcugan-coreml"),
     )
-    .unwrap_or(comic_engines::EngineKind::RealCuganCoreMl)
-    {
+    .unwrap_or(comic_engines::EngineKind::RealCuganCoreMl);
+    opts.engine = engine_kind;
+    opts.normalize_realcugan();
+    let engine = match engine_kind {
         comic_engines::EngineKind::RealEsrganCoreMl => "realesrgan-coreml",
         comic_engines::EngineKind::Waifu2xCoreMl => "waifu2x-coreml",
         comic_engines::EngineKind::AnimeVideoCoreMl => "animevideo-coreml",
-        _ => "realcugan-coreml",
+        comic_engines::EngineKind::SpanCoreMl => "span-coreml",
+        comic_engines::EngineKind::ApisrCoreMl => "apisr-coreml",
+        comic_engines::EngineKind::MangaJanaiCoreMl => "mangajanai-coreml",
+        comic_engines::EngineKind::RealCuganCoreMl => "realcugan-coreml",
+        comic_engines::EngineKind::Waifu2x => "waifu2x-vulkan",
+        comic_engines::EngineKind::RealCugan => "realcugan-vulkan",
     };
     let model = match engine {
         "realesrgan-coreml" => "anime-6b-4x-v2",
         "realcugan-coreml" => "se-2x-v2",
         "animevideo-coreml" => "v3-4x-fp16",
+        "span-coreml" => "hfa2k-2x-v1",
+        "apisr-coreml" => {
+            if opts.scale == comic_engines::ScaleFactor::X4 {
+                "rrdb-4x-v1"
+            } else {
+                "rrdb-2x-v1"
+            }
+        }
+        "mangajanai-coreml" => "1600p-2x-v1",
         _ => "anime-2x-v4",
     };
     // 实际解析到的模型文件：请求 n3 而本机只有 n2 时回退推理，键必须反映
@@ -228,6 +244,10 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
         "realesrgan-coreml" => comic_engines::resolve_realesrgan_coreml_model(),
         "realcugan-coreml" => comic_engines::resolve_realcugan_coreml_model_for_noise(opts.noise),
         "animevideo-coreml" => comic_engines::resolve_animevideo_coreml_model(),
+        "span-coreml" => comic_engines::resolve_span_coreml_model(),
+        "apisr-coreml" => comic_engines::resolve_apisr_coreml_model_for_scale(opts.scale.as_u8())
+            .or_else(comic_engines::resolve_apisr_coreml_model),
+        "mangajanai-coreml" => comic_engines::resolve_mangajanai_coreml_model(),
         _ => comic_engines::resolve_waifu2x_coreml_model_for_noise(opts.noise),
     };
     let model_tag = resolved_model
@@ -241,9 +261,10 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
     let mut h = crate::image_io::digest_bytes(model_tag.as_bytes());
     h.truncate(8);
     let tta = if opts.tta { "t" } else { "" };
-    let cap = reader_input_cap(engine);
+    let scale = opts.scale.as_u8();
+    let cap = reader_input_cap_for_kind(engine_kind, opts.scale);
     Ok(format!(
-        "{engine}-{model}-m{h}-sa-n{}{tta}-c{cap}-t{READER_TILE}-j",
+        "{engine}-{model}-m{h}-s{scale}-n{}{tta}-c{cap}-t{READER_TILE}-j",
         opts.noise
     ))
 }
@@ -503,11 +524,11 @@ pub fn lookup_pages(
     Ok(out)
 }
 
-fn reader_input_cap_for_kind(engine: comic_engines::EngineKind) -> u32 {
-    if matches!(
-        engine,
-        comic_engines::EngineKind::RealEsrganCoreMl | comic_engines::EngineKind::AnimeVideoCoreMl
-    ) {
+pub fn reader_input_cap_for_kind(
+    engine: comic_engines::EngineKind,
+    scale: comic_engines::ScaleFactor,
+) -> u32 {
+    if crate::estimate::uses_4x_input_cap(engine, scale.as_u8()) {
         ESRGAN_INPUT_SIDE
     } else {
         MAX_INPUT_SIDE
@@ -515,6 +536,8 @@ fn reader_input_cap_for_kind(engine: comic_engines::EngineKind) -> u32 {
 }
 
 fn reader_engine_params(opts: &crate::job::EnhanceOptions) -> comic_engines::EnhanceParams {
+    let mut opts = opts.clone();
+    opts.normalize_realcugan();
     let mut params = opts.to_engine_params();
     params.tta = false;
     params.output_format = Some("jpg".into());
@@ -522,13 +545,8 @@ fn reader_engine_params(opts: &crate::job::EnhanceOptions) -> comic_engines::Enh
     params.jobs = Some("2:2:2".into());
     // Reader cache keeps the 2× of MAX_INPUT_SIDE. Export cap is whole-book only.
     params.output_max_side = None;
-    params.input_max_side = Some(reader_input_cap_for_kind(params.engine));
+    params.input_max_side = Some(reader_input_cap_for_kind(params.engine, params.scale));
     params.fast_cache_encode = true;
-    if params.engine == comic_engines::EngineKind::RealEsrganCoreMl
-        || params.engine == comic_engines::EngineKind::AnimeVideoCoreMl
-    {
-        params.scale = comic_engines::ScaleFactor::X4;
-    }
     params
 }
 
@@ -636,13 +654,7 @@ fn stage_reader_batch(
     engine: comic_engines::EngineKind,
     requested: comic_engines::ScaleFactor,
 ) -> AppResult<StagedGroups> {
-    let cap = if engine == comic_engines::EngineKind::RealEsrganCoreMl
-        || engine == comic_engines::EngineKind::AnimeVideoCoreMl
-    {
-        ESRGAN_INPUT_SIDE
-    } else {
-        MAX_INPUT_SIDE
-    };
+    let cap = reader_input_cap_for_kind(engine, requested);
     let mut groups = StagedGroups::new();
     for (i, name, original, dest) in missing {
         let stem = format!("{i:04}");
@@ -771,13 +783,7 @@ async fn enhance_one_page(
     std::fs::create_dir_all(&scratch)?;
     let id = Uuid::new_v4();
     let id_s = id.to_string();
-    let cap = if params.engine == comic_engines::EngineKind::RealEsrganCoreMl
-        || params.engine == comic_engines::EngineKind::AnimeVideoCoreMl
-    {
-        ESRGAN_INPUT_SIDE
-    } else {
-        MAX_INPUT_SIDE
-    };
+    let cap = reader_input_cap_for_kind(params.engine, params.scale);
     let original_buf = original.to_path_buf();
     let scratch_buf = scratch.clone();
     let stem = id_s.clone();
@@ -896,6 +902,7 @@ pub async fn enhance_pages(
             .unwrap_or("realcugan-coreml"),
     )
     .unwrap_or(comic_engines::EngineKind::RealCuganCoreMl);
+    opts.normalize_realcugan();
     let params = reader_engine_params(&opts);
     let sig = cache_signature(options.as_ref())?;
     let source_buf = source.to_path_buf();
@@ -1117,6 +1124,99 @@ mod tests {
             ["realcugan", "coreml"]
         );
         assert_ne!(w2x, cug);
+    }
+
+    #[test]
+    fn nextgen_signatures_and_caps_are_distinct() {
+        let span = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("span".into()),
+            scale: Some(4),
+            noise_level: Some(2),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(span.starts_with("span-coreml-"), "{span}");
+        assert!(span.contains("-s2-n0-c2560-"), "{span}");
+
+        let mj = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("manga-janai".into()),
+            scale: Some(4),
+            noise_level: Some(2),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(mj.starts_with("mangajanai-coreml-"), "{mj}");
+        assert!(mj.contains("-s2-n0-c2560-"), "{mj}");
+
+        let apisr_2x = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr".into()),
+            scale: Some(2),
+            ..Default::default()
+        }))
+        .unwrap();
+        let apisr_3x_clamped = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(3),
+            ..Default::default()
+        }))
+        .unwrap();
+        let apisr_4x = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(4),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert!(apisr_2x.starts_with("apisr-coreml-"), "{apisr_2x}");
+        assert!(apisr_2x.contains("-s2-n0-c2560-"), "{apisr_2x}");
+        assert_eq!(apisr_2x, apisr_3x_clamped);
+        assert!(apisr_4x.starts_with("apisr-coreml-"), "{apisr_4x}");
+        assert!(apisr_4x.contains("-s4-n0-c1024-"), "{apisr_4x}");
+        assert_ne!(apisr_2x, apisr_4x);
+        assert_ne!(span, mj);
+        assert_ne!(span, apisr_2x);
+
+        assert_eq!(
+            reader_input_cap_for_kind(
+                comic_engines::EngineKind::SpanCoreMl,
+                comic_engines::ScaleFactor::X2
+            ),
+            MAX_INPUT_SIDE
+        );
+        assert_eq!(
+            reader_input_cap_for_kind(
+                comic_engines::EngineKind::MangaJanaiCoreMl,
+                comic_engines::ScaleFactor::X2
+            ),
+            MAX_INPUT_SIDE
+        );
+        assert_eq!(
+            reader_input_cap_for_kind(
+                comic_engines::EngineKind::ApisrCoreMl,
+                comic_engines::ScaleFactor::X2
+            ),
+            MAX_INPUT_SIDE
+        );
+        assert_eq!(
+            reader_input_cap_for_kind(
+                comic_engines::EngineKind::ApisrCoreMl,
+                comic_engines::ScaleFactor::X4
+            ),
+            ESRGAN_INPUT_SIDE
+        );
+
+        let mut opts_4x = crate::job::EnhanceOptions {
+            engine: comic_engines::EngineKind::ApisrCoreMl,
+            scale: comic_engines::ScaleFactor::X4,
+            ..Default::default()
+        };
+        let p4 = reader_engine_params(&opts_4x);
+        assert_eq!(p4.scale, comic_engines::ScaleFactor::X4);
+        assert_eq!(p4.input_max_side, Some(ESRGAN_INPUT_SIDE));
+
+        opts_4x.scale = comic_engines::ScaleFactor::X2;
+        let p2 = reader_engine_params(&opts_4x);
+        assert_eq!(p2.scale, comic_engines::ScaleFactor::X2);
+        assert_eq!(p2.input_max_side, Some(MAX_INPUT_SIDE));
     }
 
     #[test]

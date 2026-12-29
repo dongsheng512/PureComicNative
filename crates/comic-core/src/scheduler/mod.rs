@@ -534,15 +534,16 @@ impl Scheduler {
         if matches!(m.state, JobState::Completed) {
             return Err(AppError::invalid("该任务已完成，无需重试"));
         }
-        #[allow(unreachable_patterns)]
         let engine_str = match m.options.engine {
             EngineKind::Waifu2xCoreMl => "waifu2x-coreml",
             EngineKind::RealEsrganCoreMl => "realesrgan-coreml",
             EngineKind::RealCuganCoreMl => "realcugan-coreml",
             EngineKind::AnimeVideoCoreMl => "animevideo-coreml",
+            EngineKind::SpanCoreMl => "span-coreml",
+            EngineKind::ApisrCoreMl => "apisr-coreml",
+            EngineKind::MangaJanaiCoreMl => "mangajanai-coreml",
             EngineKind::Waifu2x => "waifu2x-vulkan",
             EngineKind::RealCugan => "realcugan-vulkan",
-            _ => "realcugan-coreml",
         };
         let preset_str = match m.options.preset {
             comic_engines::QualityPreset::Fast => "fast",
@@ -1044,7 +1045,18 @@ impl Scheduler {
                     EngineKind::AnimeVideoCoreMl => {
                         "未找到 AnimeVideo Core ML 模型，请运行 scripts/fetch-animevideo-coreml.sh"
                     }
-                    _ => "未找到 Waifu2x 引擎，请重新安装应用或运行 scripts/fetch-waifu2x.sh",
+                    EngineKind::SpanCoreMl => {
+                        "未找到 SPAN Core ML 模型，请运行 scripts/fetch-nextgen-coreml.sh span"
+                    }
+                    EngineKind::ApisrCoreMl => {
+                        "未找到 APISR Core ML 模型，请运行 scripts/fetch-nextgen-coreml.sh apisr"
+                    }
+                    EngineKind::MangaJanaiCoreMl => {
+                        "未找到 MangaJaNai Core ML 模型，请运行 scripts/fetch-nextgen-coreml.sh mangajanai"
+                    }
+                    EngineKind::Waifu2x => {
+                        "未找到 Waifu2x 引擎，请重新安装应用或运行 scripts/fetch-waifu2x.sh"
+                    }
                 },
             )),
             comic_engines::EngineAvailability::ChecksumMismatch => Err(AppError::new(

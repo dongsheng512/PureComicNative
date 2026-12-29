@@ -219,6 +219,9 @@ pub fn parse_engine_kind(id: &str) -> AppResult<EngineKind> {
         "waifu2x-vulkan" | "waifu2x-ncnn" => Ok(EngineKind::Waifu2x),
         "realesrgan-coreml" | "esrgan-coreml" | "esrgan-anime" => Ok(EngineKind::RealEsrganCoreMl),
         "animevideo-coreml" | "animevideo" | "avd" => Ok(EngineKind::AnimeVideoCoreMl),
+        "span-coreml" | "span" | "hfa2kspan" => Ok(EngineKind::SpanCoreMl),
+        "apisr-coreml" | "apisr" => Ok(EngineKind::ApisrCoreMl),
+        "mangajanai-coreml" | "mangajanai" | "manga-janai" => Ok(EngineKind::MangaJanaiCoreMl),
         "realcugan-vulkan" | "realcugan-ncnn" => Ok(EngineKind::RealCugan),
         "realcugan" | "cugan" | "realcugan-coreml" | "cugan-coreml" | "auto" | "" => {
             Ok(EngineKind::RealCuganCoreMl)
@@ -295,6 +298,38 @@ impl EnhanceOptions {
                 }
                 changed
             }
+            EngineKind::SpanCoreMl | EngineKind::MangaJanaiCoreMl => {
+                let mut changed = false;
+                if self.scale != ScaleFactor::X2 {
+                    self.scale = ScaleFactor::X2;
+                    changed = true;
+                }
+                if self.noise != 0 {
+                    self.noise = 0;
+                    changed = true;
+                }
+                if self.tta {
+                    self.tta = false;
+                    changed = true;
+                }
+                changed
+            }
+            EngineKind::ApisrCoreMl => {
+                let mut changed = false;
+                if !matches!(self.scale, ScaleFactor::X2 | ScaleFactor::X4) {
+                    self.scale = ScaleFactor::X2;
+                    changed = true;
+                }
+                if self.noise != 0 {
+                    self.noise = 0;
+                    changed = true;
+                }
+                if self.tta {
+                    self.tta = false;
+                    changed = true;
+                }
+                changed
+            }
             EngineKind::RealEsrganCoreMl | EngineKind::AnimeVideoCoreMl => {
                 let mut changed = false;
                 if self.scale != ScaleFactor::X4 {
@@ -337,7 +372,7 @@ impl EnhanceOptions {
                 }
                 changed
             }
-            _ => false,
+            EngineKind::Waifu2x => false,
         }
     }
 }
@@ -886,6 +921,23 @@ mod tests {
             parse_engine_kind("waifu2x-vulkan").unwrap(),
             EngineKind::Waifu2x
         );
+        for alias in ["span-coreml", "span", "hfa2kspan", " SPAN "] {
+            assert_eq!(parse_engine_kind(alias).unwrap(), EngineKind::SpanCoreMl);
+        }
+        for alias in ["apisr-coreml", "apisr", " APISR "] {
+            assert_eq!(parse_engine_kind(alias).unwrap(), EngineKind::ApisrCoreMl);
+        }
+        for alias in [
+            "mangajanai-coreml",
+            "mangajanai",
+            "manga-janai",
+            "Manga-JaNai",
+        ] {
+            assert_eq!(
+                parse_engine_kind(alias).unwrap(),
+                EngineKind::MangaJanaiCoreMl
+            );
+        }
     }
 
     #[test]
@@ -901,6 +953,59 @@ mod tests {
         assert_eq!(o.scale, ScaleFactor::X2);
         assert_eq!(o.noise, 0);
         assert!(!o.tta);
+    }
+
+    #[test]
+    fn normalize_nextgen_coreml_engines() {
+        for engine in [EngineKind::SpanCoreMl, EngineKind::MangaJanaiCoreMl] {
+            let mut o = EnhanceOptions {
+                engine,
+                scale: ScaleFactor::X4,
+                noise: 2,
+                tta: true,
+                ..Default::default()
+            };
+            assert!(o.normalize_realcugan());
+            assert_eq!(o.scale, ScaleFactor::X2);
+            assert_eq!(o.noise, 0);
+            assert!(!o.tta);
+            assert!(!o.normalize_realcugan());
+        }
+
+        // APISR allows X2 and X4, clamping invalid scales (e.g. X1, X3) to X2.
+        let mut apisr_2x = EnhanceOptions {
+            engine: EngineKind::ApisrCoreMl,
+            scale: ScaleFactor::X2,
+            noise: 0,
+            tta: false,
+            ..Default::default()
+        };
+        assert!(!apisr_2x.normalize_realcugan());
+        assert_eq!(apisr_2x.scale, ScaleFactor::X2);
+
+        let mut apisr_4x = EnhanceOptions {
+            engine: EngineKind::ApisrCoreMl,
+            scale: ScaleFactor::X4,
+            noise: 1,
+            tta: true,
+            ..Default::default()
+        };
+        assert!(apisr_4x.normalize_realcugan());
+        assert_eq!(apisr_4x.scale, ScaleFactor::X4);
+        assert_eq!(apisr_4x.noise, 0);
+        assert!(!apisr_4x.tta);
+
+        for invalid_scale in [ScaleFactor::X1, ScaleFactor::X3] {
+            let mut apisr_bad = EnhanceOptions {
+                engine: EngineKind::ApisrCoreMl,
+                scale: invalid_scale,
+                noise: 0,
+                tta: false,
+                ..Default::default()
+            };
+            assert!(apisr_bad.normalize_realcugan());
+            assert_eq!(apisr_bad.scale, ScaleFactor::X2);
+        }
     }
 
     #[test]
