@@ -97,6 +97,7 @@ public struct ReaderRootView: View {
     @State var pageJumpText = ""
     @FocusState var pageJumpFocused: Bool
     @State var draftEngineId: String = "realcugan-coreml"
+    @State var draftScale: Int = 2
     @State var draftNoise: Int = 0
     @State var confirmingClearCache = false
     @State var clearConfirmTask: Task<Void, Never>?

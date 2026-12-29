@@ -8,7 +8,7 @@ extension ReaderViewModel {
         let profile = selectedProfile
         return EnhanceOptionsDto(
             preset: "balanced",
-            scale: profile.defaultScale,
+            scale: profile.clampedScale(UInt8(clamping: enhanceScale)),
             noiseLevel: profile.clampedNoise(Int8(enhanceNoise)),
             engine: profile.id
         )
@@ -23,23 +23,28 @@ extension ReaderViewModel {
         }
     }
 
-    public func applyAiConfig(engineId: String, noise: Int, enableIfOff: Bool) {
+    public func applyAiConfig(engineId: String, scale: Int? = nil, noise: Int, enableIfOff: Bool) {
         let normalized = EngineCatalog.normalizeEngineId(engineId)
         let profile = EngineCatalog.profile(id: normalized, in: engines)
+        let targetScale = Int(profile.clampedScale(UInt8(clamping: scale ?? enhanceScale)))
         let targetNoise = Int(profile.clampedNoise(Int8(noise)) ?? Int8(noise))
 
         let engineChanged = (selectedEngineId != normalized)
+        let scaleChanged = (enhanceScale != targetScale)
         let noiseChanged = profile.supportsNoise && (enhanceNoise != targetNoise)
 
         if engineChanged {
             selectedEngineId = normalized
+        }
+        if scaleChanged {
+            enhanceScale = targetScale
         }
         if noiseChanged {
             enhanceNoise = targetNoise
         }
         if enableIfOff && !aiEnhanceOn {
             aiEnhanceOn = true
-        } else if (engineChanged || noiseChanged) && aiEnhanceOn {
+        } else if (engineChanged || scaleChanged || noiseChanged) && aiEnhanceOn {
             scheduleAiSync()
         }
     }
@@ -50,10 +55,26 @@ extension ReaderViewModel {
         engines = list
         let profiles = engineProfiles
         let normalized = EngineCatalog.normalizeEngineId(selectedEngineId)
+        let selected: EngineProfile?
         if let match = profiles.first(where: { $0.id == normalized && $0.available }) {
-            selectedEngineId = match.id
+            selected = match
         } else if let firstReady = profiles.first(where: { $0.available }) {
-            selectedEngineId = firstReady.id
+            selected = firstReady
+        } else {
+            selected = nil
+        }
+        if let selected {
+            if selectedEngineId != selected.id {
+                selectedEngineId = selected.id
+            }
+            let clampedScale = Int(selected.clampedScale(UInt8(clamping: enhanceScale)))
+            if enhanceScale != clampedScale {
+                enhanceScale = clampedScale
+            }
+            if let clampedNoise = selected.clampedNoise(Int8(enhanceNoise)),
+               enhanceNoise != Int(clampedNoise) {
+                enhanceNoise = Int(clampedNoise)
+            }
         }
     }
 

@@ -161,7 +161,7 @@ public struct EnhanceStudioView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                VStack(spacing: 6) {
+                VStack(spacing: 5) {
                     ForEach(vm.engineProfiles) { eng in
                         let isSelected = profile.id == eng.id
                         Button {
@@ -199,12 +199,12 @@ public struct EnhanceStudioView: View {
 
                                 Spacer()
 
-                                Text("\(eng.defaultScale)× · Core ML")
+                                Text("\(eng.scalesLabel) · Core ML")
                                     .font(.caption2.monospacedDigit().weight(.medium))
                                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                             }
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 8)
+                            .padding(.vertical, 6)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
                                 isSelected ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.03),
@@ -220,9 +220,25 @@ public struct EnhanceStudioView: View {
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
                         }
                         .buttonStyle(.plain)
+                        .help(!eng.available && !eng.detail.isEmpty ? eng.detail : eng.subtitle)
                         .opacity(eng.available ? 1 : 0.5)
                         .disabled(!eng.available)
                     }
+                }
+
+                if profile.id == "mangajanai-coreml" {
+                    HStack(spacing: 6) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(Color.accentColor)
+                        Text("黑白页重建印刷网点，彩页自动护色回退")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
             }
 

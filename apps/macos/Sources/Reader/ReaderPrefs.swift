@@ -110,6 +110,7 @@ public enum ReaderPrefsStore {
     private static let displayStyleKey = "comic.reader.displayStyle"
     private static let engineKey = "comic.reader.engine"
     private static let aiOnKey = "comic.reader.aiOn"
+    private static let scaleKey = "comic.enhanceScale"
     private static let noiseKey = "comic.enhanceNoise"
     private static let webtoonWidthKey = "comic.reader.webtoonWidth"
 
@@ -178,6 +179,15 @@ public enum ReaderPrefsStore {
 
     public static func saveAiEnhanceOn(_ enabled: Bool) {
         UserDefaults.standard.set(enabled, forKey: aiOnKey)
+    }
+
+    public static func loadEnhanceScale() -> Int {
+        let s = UserDefaults.standard.integer(forKey: scaleKey)
+        return (s == 2 || s == 4) ? s : 2
+    }
+
+    public static func saveEnhanceScale(_ scale: Int) {
+        UserDefaults.standard.set(scale == 4 ? 4 : 2, forKey: scaleKey)
     }
 
     public static func loadEnhanceNoise() -> Int {

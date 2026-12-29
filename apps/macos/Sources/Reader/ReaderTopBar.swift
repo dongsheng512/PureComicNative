@@ -142,6 +142,7 @@ extension ReaderRootView {
 
                                 Button {
                                     draftEngineId = vm.selectedEngineId
+                                    draftScale = Int(vm.selectedProfile.clampedScale(UInt8(clamping: vm.enhanceScale)))
                                     draftNoise = vm.enhanceNoise
                                     confirmingClearCache = false
                                     showAiPopover.toggle()

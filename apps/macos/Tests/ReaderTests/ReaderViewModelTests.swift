@@ -361,4 +361,29 @@ struct ReaderViewModelTests {
         #expect(vm.sourcePath == "/bookB.cbz")
         #expect(vm.originalFiles[0]?.name.hasPrefix("bookB_") == true)
     }
+
+    @Test("applyAiConfig updates APISR 2x/4x scale and clamps when switching to 2x-only engine")
+    func applyAiConfigScaleAndClamping() async throws {
+        let fake = try FakeReaderDaemon(pageCount: 4)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        vm.engines = [
+            EngineInfo(id: "realcugan-coreml", label: "Real-CUGAN", available: true, detail: "", scales: [2], models: [EngineModelInfo(id: "n0", label: "保守")]),
+            EngineInfo(id: "apisr-coreml", label: "APISR", available: true, detail: "", scales: [2, 4], models: []),
+            EngineInfo(id: "span-coreml", label: "SPAN", available: true, detail: "", scales: [2], models: []),
+        ]
+
+        vm.applyAiConfig(engineId: "apisr", scale: 4, noise: 0, enableIfOff: false)
+        #expect(vm.selectedEngineId == "apisr-coreml")
+        #expect(vm.enhanceScale == 4)
+        #expect(vm.currentEnhanceOptions().scale == 4)
+        #expect(vm.currentEnhanceOptions().engine == "apisr-coreml")
+        #expect(vm.currentEnhanceOptions().noiseLevel == nil)
+
+        vm.applyAiConfig(engineId: "span", scale: 4, noise: 2, enableIfOff: false)
+        #expect(vm.selectedEngineId == "span-coreml")
+        #expect(vm.enhanceScale == 2)
+        #expect(vm.currentEnhanceOptions().scale == 2)
+        #expect(vm.currentEnhanceOptions().noiseLevel == nil)
+    }
 }

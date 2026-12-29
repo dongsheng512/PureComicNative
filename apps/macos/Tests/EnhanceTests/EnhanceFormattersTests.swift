@@ -53,40 +53,151 @@ struct EnhanceFormattersTests {
         #expect(EnhanceFormatters.decodeDataURLCGImage("invalid") == nil)
     }
 
-    @Test("EngineCatalog filters Golden 3, migrates waifu2x, and clamps scale/noise")
+    @Test("EngineCatalog orders 6 engines, normalizes aliases, filters unavailable, and clamps scale/noise")
     func engineCatalogCapabilities() throws {
         let json = """
         [
           {"id":"waifu2x-coreml","label":"Waifu2x","available":true,"detail":"","scales":[2],"models":[]},
           {"id":"realesrgan-coreml","label":"Real-ESRGAN","available":true,"detail":"","scales":[4],"models":[]},
+          {"id":"mangajanai-coreml","label":"MangaJaNai","available":true,"detail":"","scales":[2],"models":[]},
           {"id":"realcugan-coreml","label":"Real-CUGAN","available":true,"detail":"","scales":[2],"models":[
             {"id":"n0","label":"保守"},
             {"id":"n1","label":"轻度"},
             {"id":"n2","label":"标准"},
             {"id":"n3","label":"强力"}
           ]},
+          {"id":"apisr-coreml","label":"APISR","available":true,"detail":"","scales":[2,4],"models":[]},
+          {"id":"span-coreml","label":"SPAN","available":true,"detail":"","scales":[2],"models":[]},
           {"id":"animevideo-coreml","label":"AnimeVideo","available":true,"detail":"","scales":[4],"models":[]}
         ]
         """
         let raw = try JSONDecoder().decode([EngineInfo].self, from: Data(json.utf8))
 
         let profiles = EngineCatalog.profiles(from: raw)
-        #expect(profiles.map(\.id) == ["realcugan-coreml", "animevideo-coreml", "realesrgan-coreml"])
+        #expect(profiles.map(\.id) == [
+            "realcugan-coreml",
+            "span-coreml",
+            "apisr-coreml",
+            "mangajanai-coreml",
+            "animevideo-coreml",
+            "realesrgan-coreml",
+        ])
 
+        // Legacy & new aliases
         #expect(EngineCatalog.normalizeEngineId("waifu2x-coreml") == "realcugan-coreml")
         #expect(EngineCatalog.normalizeEngineId("realcugan") == "realcugan-coreml")
         #expect(EngineCatalog.normalizeEngineId("auto") == "realcugan-coreml")
         #expect(EngineCatalog.normalizeEngineId("animevideo-coreml") == "animevideo-coreml")
+        #expect(EngineCatalog.normalizeEngineId("span-coreml") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("span") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("hfa2kspan") == "span-coreml")
+        #expect(EngineCatalog.normalizeEngineId("apisr-coreml") == "apisr-coreml")
+        #expect(EngineCatalog.normalizeEngineId("apisr") == "apisr-coreml")
+        #expect(EngineCatalog.normalizeEngineId("mangajanai-coreml") == "mangajanai-coreml")
+        #expect(EngineCatalog.normalizeEngineId("mangajanai") == "mangajanai-coreml")
+        #expect(EngineCatalog.normalizeEngineId("manga-janai") == "mangajanai-coreml")
 
         let cugan = EngineCatalog.profile(id: "realcugan-coreml", in: raw)
         #expect(cugan.clampedScale(4) == 2)
         #expect(cugan.supportsNoise)
         #expect(cugan.clampedNoise(2) == 2)
 
+        let span = EngineCatalog.profile(id: "span-coreml", in: raw)
+        #expect(span.displayName == "SPAN 2×")
+        #expect(span.scales == [2])
+        #expect(span.clampedScale(4) == 2)
+        #expect(!span.supportsNoise)
+        #expect(span.clampedNoise(1) == nil)
+
+        let apisr = EngineCatalog.profile(id: "apisr-coreml", in: raw)
+        #expect(apisr.displayName == "APISR")
+        #expect(apisr.scales == [2, 4])
+        #expect(apisr.scalesLabel == "2×/4×")
+        #expect(apisr.clampedScale(2) == 2)
+        #expect(apisr.clampedScale(4) == 4)
+        #expect(apisr.clampedScale(3) == 2)
+        #expect(!apisr.supportsNoise)
+
+        let mangajanai = EngineCatalog.profile(id: "mangajanai-coreml", in: raw)
+        #expect(mangajanai.displayName == "MangaJaNai")
+        #expect(mangajanai.scales == [2])
+        #expect(mangajanai.clampedScale(4) == 2)
+        #expect(!mangajanai.supportsNoise)
+
         let esrgan = EngineCatalog.profile(id: "realesrgan-coreml", in: raw)
         #expect(esrgan.clampedScale(2) == 4)
         #expect(!esrgan.supportsNoise)
         #expect(esrgan.clampedNoise(1) == nil)
+    }
+
+    @Test("EngineCatalog filters unavailable engines, falls back cleanly when empty or all unavailable")
+    func engineCatalogAvailabilityFiltering() throws {
+        // Empty list returns default 6 profiles in goldenOrder
+        let offline = EngineCatalog.profiles(from: [])
+        #expect(offline.map(\.id) == EngineCatalog.goldenOrder)
+        #expect(offline.allSatisfy { $0.available })
+
+        // Partial availability returns only available engines present in rawEngines
+        let partialJson = """
+        [
+          {"id":"realcugan-coreml","label":"Real-CUGAN","available":true,"detail":"","scales":[2],"models":[]},
+          {"id":"span-coreml","label":"SPAN","available":false,"detail":"missing model","scales":[2],"models":[]},
+          {"id":"apisr-coreml","label":"APISR","available":true,"detail":"","scales":[2,4],"models":[]},
+          {"id":"mangajanai-coreml","label":"MangaJaNai","available":false,"detail":"not installed","scales":[2],"models":[]}
+        ]
+        """
+        let partialRaw = try JSONDecoder().decode([EngineInfo].self, from: Data(partialJson.utf8))
+        let partialProfiles = EngineCatalog.profiles(from: partialRaw)
+        #expect(partialProfiles.map(\.id) == ["realcugan-coreml", "apisr-coreml"])
+
+        // All unavailable falls back to showing them in goldenOrder with reasons intact
+        let unavailJson = """
+        [
+          {"id":"realesrgan-coreml","label":"Real-ESRGAN","available":false,"detail":"missing esrgan","scales":[4],"models":[]},
+          {"id":"span-coreml","label":"SPAN","available":false,"detail":"missing span","scales":[2],"models":[]}
+        ]
+        """
+        let unavailRaw = try JSONDecoder().decode([EngineInfo].self, from: Data(unavailJson.utf8))
+        let unavailProfiles = EngineCatalog.profiles(from: unavailRaw)
+        #expect(unavailProfiles.map(\.id) == ["span-coreml", "realesrgan-coreml"])
+        #expect(unavailProfiles.allSatisfy { !$0.available })
+        #expect(unavailProfiles[0].detail == "missing span")
+        #expect(unavailProfiles[1].detail == "missing esrgan")
+    }
+
+    @MainActor
+    @Test("EnhanceViewModel.selectEngine clamps scale and noise across APISR, SPAN, MangaJaNai, and Real-CUGAN")
+    func enhanceSelectEngineClampsScaleAndNoise() throws {
+        let vm = EnhanceViewModel(client: DaemonClient(allowMock: true))
+        let json = """
+        [
+          {"id":"realcugan-coreml","label":"Real-CUGAN","available":true,"detail":"","scales":[2],"models":[{"id":"n0","label":"保守"},{"id":"n2","label":"标准"}]},
+          {"id":"span-coreml","label":"SPAN","available":true,"detail":"","scales":[2],"models":[]},
+          {"id":"apisr-coreml","label":"APISR","available":true,"detail":"","scales":[2,4],"models":[]},
+          {"id":"mangajanai-coreml","label":"MangaJaNai","available":true,"detail":"","scales":[2],"models":[]}
+        ]
+        """
+        vm.engines = try JSONDecoder().decode([EngineInfo].self, from: Data(json.utf8))
+
+        vm.selectEngine("apisr")
+        #expect(vm.selectedEngineId == "apisr-coreml")
+        vm.scale = 4
+        #expect(vm.selectedProfile.clampedScale(vm.scale) == 4)
+
+        vm.selectEngine("span")
+        #expect(vm.selectedEngineId == "span-coreml")
+        #expect(vm.scale == 2)
+
+        vm.selectEngine("manga-janai")
+        #expect(vm.selectedEngineId == "mangajanai-coreml")
+        #expect(vm.scale == 2)
+        #expect(vm.selectedProfile.clampedNoise(vm.noiseLevel) == nil)
+
+        vm.noiseLevel = 2
+        vm.selectEngine("realcugan-coreml")
+        #expect(vm.selectedEngineId == "realcugan-coreml")
+        #expect(vm.scale == 2)
+        #expect(vm.noiseLevel == 2)
     }
 
     @MainActor
