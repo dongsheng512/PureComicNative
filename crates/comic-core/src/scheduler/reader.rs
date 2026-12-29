@@ -64,7 +64,7 @@ impl Scheduler {
     ) -> AppResult<Vec<crate::reader::ReaderPageFile>> {
         let src = self.resolve_reader_source(job_id, source).await?;
         let requested_engine = options.as_ref().and_then(|o| o.engine.as_deref());
-        let kind = crate::job::parse_engine_kind(requested_engine.unwrap_or("realcugan-coreml"))?;
+        let kind = crate::job::parse_engine_kind(requested_engine.unwrap_or("apisr-coreml"))?;
         // 阅读器引擎来自用户持久化偏好，视为显式点名
         self.ensure_engine_ready(kind, requested_engine.is_some())?;
         let engine = self.pick_engine(kind)?;
@@ -114,14 +114,21 @@ impl Scheduler {
         options: Option<crate::preview::EnhanceOptionsDto>,
     ) -> AppResult<()> {
         let requested_engine = options.as_ref().and_then(|o| o.engine.as_deref());
-        let kind = crate::job::parse_engine_kind(requested_engine.unwrap_or("realcugan-coreml"))?;
+        let kind = crate::job::parse_engine_kind(requested_engine.unwrap_or("apisr-coreml"))?;
         self.ensure_engine_ready(kind, requested_engine.is_some())?;
         // 持锁直到预热结束，避免和正在排队的增强交错加载同一个模型槽。
         let Ok(_gpu) = self.gpu.try_lock() else {
             return Ok(());
         };
         let engine = self.pick_engine(kind)?;
+        let scale = options
+            .as_ref()
+            .and_then(|o| o.scale)
+            .and_then(|s| comic_engines::ScaleFactor::try_from_u8(s).ok())
+            .unwrap_or(comic_engines::ScaleFactor::X2);
         let noise = options.as_ref().and_then(|o| o.noise_level).unwrap_or(0);
+        // TODO(engine-tuning): 合并 engine-tuning 分支后切换为 engine.preheat_for_scale(scale, noise).await
+        let _ = scale;
         if let Err(e) = engine.preheat(noise).await {
             warn!(error = %e, "reader engine preheat failed");
         }

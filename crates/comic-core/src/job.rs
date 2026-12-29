@@ -230,6 +230,32 @@ pub fn parse_engine_kind(id: &str) -> AppResult<EngineKind> {
     }
 }
 
+/// Authoritative per-model input long-side cap aligned with quality presets.
+pub fn model_input_cap(engine: EngineKind, scale: ScaleFactor, preset: QualityPreset) -> u32 {
+    match (engine, scale) {
+        (EngineKind::MangaJanaiCoreMl, _) => match preset {
+            QualityPreset::Fast => 1280,
+            QualityPreset::Balanced | QualityPreset::Quality => 1600,
+        },
+        (EngineKind::ApisrCoreMl, ScaleFactor::X4)
+        | (EngineKind::RealEsrganCoreMl, _)
+        | (EngineKind::AnimeVideoCoreMl, _) => match preset {
+            QualityPreset::Fast => 800,
+            QualityPreset::Balanced => 1024,
+            QualityPreset::Quality => 1600,
+        },
+        (EngineKind::ApisrCoreMl, _) => match preset {
+            QualityPreset::Fast => 1600,
+            QualityPreset::Balanced => 1920,
+            QualityPreset::Quality => 2560,
+        },
+        _ => match preset {
+            QualityPreset::Fast => 1920,
+            QualityPreset::Balanced | QualityPreset::Quality => 2560,
+        },
+    }
+}
+
 impl EnhanceOptions {
     pub fn from_preset(preset: QualityPreset) -> Self {
         let mut o = Self {
@@ -1137,5 +1163,90 @@ mod tests {
         std::fs::write(&dest, vec![7u8; 4096]).unwrap();
         assert!(!heal_if_output_ready(&mut m));
         assert_eq!(m.state, JobState::Finalizing);
+    }
+
+    #[test]
+    fn model_input_cap_matches_preset_matrix() {
+        assert_eq!(
+            model_input_cap(
+                EngineKind::MangaJanaiCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Fast
+            ),
+            1280
+        );
+        assert_eq!(
+            model_input_cap(
+                EngineKind::MangaJanaiCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Balanced
+            ),
+            1600
+        );
+        assert_eq!(
+            model_input_cap(
+                EngineKind::MangaJanaiCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Quality
+            ),
+            1600
+        );
+
+        assert_eq!(
+            model_input_cap(
+                EngineKind::ApisrCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Fast
+            ),
+            1600
+        );
+        assert_eq!(
+            model_input_cap(
+                EngineKind::ApisrCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Balanced
+            ),
+            1920
+        );
+        assert_eq!(
+            model_input_cap(
+                EngineKind::ApisrCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Quality
+            ),
+            2560
+        );
+
+        for (engine, scale) in [
+            (EngineKind::ApisrCoreMl, ScaleFactor::X4),
+            (EngineKind::RealEsrganCoreMl, ScaleFactor::X4),
+            (EngineKind::AnimeVideoCoreMl, ScaleFactor::X4),
+        ] {
+            assert_eq!(model_input_cap(engine, scale, QualityPreset::Fast), 800);
+            assert_eq!(
+                model_input_cap(engine, scale, QualityPreset::Balanced),
+                1024
+            );
+            assert_eq!(model_input_cap(engine, scale, QualityPreset::Quality), 1600);
+        }
+
+        for engine in [
+            EngineKind::SpanCoreMl,
+            EngineKind::RealCuganCoreMl,
+            EngineKind::Waifu2xCoreMl,
+        ] {
+            assert_eq!(
+                model_input_cap(engine, ScaleFactor::X2, QualityPreset::Fast),
+                1920
+            );
+            assert_eq!(
+                model_input_cap(engine, ScaleFactor::X2, QualityPreset::Balanced),
+                2560
+            );
+            assert_eq!(
+                model_input_cap(engine, ScaleFactor::X2, QualityPreset::Quality),
+                2560
+            );
+        }
     }
 }

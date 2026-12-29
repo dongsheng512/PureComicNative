@@ -22,7 +22,7 @@ use crate::config::AppConfig;
 use crate::error::{AppError, AppResult};
 use crate::image_io;
 use crate::job::{ImageFormat, SourceKind};
-use comic_engines::EngineKind;
+use comic_engines::{EngineKind, QualityPreset, ScaleFactor};
 use serde::{Deserialize, Serialize};
 use std::io::{Cursor, Read};
 use std::path::Path;
@@ -44,18 +44,6 @@ pub struct DiskEstimate {
 const DEFAULT_PAGE: (u32, u32) = (1200, 1800);
 /// 抽样几页来代表整本（够稳且几乎不耗时）
 const SAMPLE_PAGES: usize = 5;
-/// 4× Core ML 模式的输入长边上限（Real-ESRGAN / AnimeVideo / APISR 4×），
-/// 与 pipeline.rs 的 input_cap 一致；2× 模式走 cfg.engine_input_max_side。
-pub(crate) const ESRGAN_INPUT_CAP: u32 = 2560;
-
-/// Returns true when the `(engine, scale)` combination runs in 4× mode and
-/// should use the tighter 4× input cap rather than the 2× cap.
-pub(crate) fn uses_4x_input_cap(engine: EngineKind, scale: u8) -> bool {
-    matches!(
-        engine,
-        EngineKind::RealEsrganCoreMl | EngineKind::AnimeVideoCoreMl
-    ) || (engine == EngineKind::ApisrCoreMl && scale == 4)
-}
 /// 源页 bpp → 输出 JPEG bpp 的效率系数（本项目的编码器略优于源编码器）
 const JPEG_EFFICIENCY: f64 = 0.9;
 /// bpp 夹取区间：防止一张纯色页或极端彩页把整本估算带飞
@@ -248,12 +236,10 @@ fn model_bytes(
     let pages_f = f64::from(page_count);
     let scale = u64::from(params.scale.max(1));
 
-    // 与 pipeline.rs 相同的输入上限：4× 模式（Real-ESRGAN / AnimeVideo / APISR 4×）用 2560，其余 2× 模式用配置值
-    let cap = if uses_4x_input_cap(params.engine, params.scale) {
-        ESRGAN_INPUT_CAP
-    } else {
-        cfg.engine_input_max_side.max(1)
-    };
+    // 与 pipeline.rs 相同的模型输入上限（默认按 Balanced 预设估算），并与 cfg.engine_input_max_side 取较小值
+    let scale_factor = ScaleFactor::try_from_u8(params.scale).unwrap_or(ScaleFactor::X2);
+    let cap = crate::job::model_input_cap(params.engine, scale_factor, QualityPreset::Balanced)
+        .min(cfg.engine_input_max_side.max(1));
 
     // 单页：源像素 → 引擎输入像素（长边受 cap 限制）→ 输出像素（×scale²）
     let src_px = f64::from(sample.avg_w).max(1.0) * f64::from(sample.avg_h).max(1.0);
@@ -552,7 +538,7 @@ mod tests {
             164,
             &cfg_with_cap(4096),
         );
-        assert!(b.output < uncapped.output / 4);
+        assert!(b.output < uncapped.output / 2);
     }
 
     #[test]
@@ -639,15 +625,22 @@ mod tests {
             &sample(4800, 7568, 50_000_000),
             EstimateParams::default(),
             10,
-            &cfg_with_cap(4096),
+            &cfg_with_cap(1280),
         );
         let big = model_bytes(
             &sample(4800, 7568, 50_000_000),
             EstimateParams::default(),
             10,
-            &cfg_with_cap(8192),
+            &cfg_with_cap(2560),
         );
         assert!(big.output > small.output);
+        let over_model_cap = model_bytes(
+            &sample(4800, 7568, 50_000_000),
+            EstimateParams::default(),
+            10,
+            &cfg_with_cap(8192),
+        );
+        assert_eq!(over_model_cap.output, big.output);
     }
 
     #[test]
@@ -676,7 +669,7 @@ mod tests {
             10,
             &cfg,
         );
-        // ESRGAN 输入被压到 2560，但倍率是 4x
+        // ESRGAN 输入被压到 1024，但倍率是 4x
         assert!(esrgan.output > 0 && cugan.output > 0);
         assert_ne!(esrgan.output, cugan.output);
     }
@@ -891,15 +884,43 @@ mod tests {
             &cfg,
         );
 
-        assert!(uses_4x_input_cap(EngineKind::ApisrCoreMl, 4));
-        assert!(!uses_4x_input_cap(EngineKind::ApisrCoreMl, 2));
-        assert!(!uses_4x_input_cap(EngineKind::SpanCoreMl, 2));
-        assert!(!uses_4x_input_cap(EngineKind::MangaJanaiCoreMl, 2));
+        assert_eq!(
+            crate::job::model_input_cap(
+                EngineKind::ApisrCoreMl,
+                ScaleFactor::X4,
+                QualityPreset::Balanced
+            ),
+            1024
+        );
+        assert_eq!(
+            crate::job::model_input_cap(
+                EngineKind::ApisrCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Balanced
+            ),
+            1920
+        );
+        assert_eq!(
+            crate::job::model_input_cap(
+                EngineKind::SpanCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Balanced
+            ),
+            2560
+        );
+        assert_eq!(
+            crate::job::model_input_cap(
+                EngineKind::MangaJanaiCoreMl,
+                ScaleFactor::X2,
+                QualityPreset::Balanced
+            ),
+            1600
+        );
 
-        // 2× modes share cfg.engine_input_max_side (4096) and produce identical estimates.
-        assert_eq!(apisr_2x, span_2x);
-        assert_eq!(apisr_2x, mj_2x);
-        // 4× APISR matches Real-ESRGAN's 2560 cap and differs from 2× APISR.
+        // 2× modes follow per-model Balanced caps: MangaJaNai 1600 < APISR 1920 < SPAN 2560.
+        assert!(mj_2x.output < apisr_2x.output);
+        assert!(apisr_2x.output < span_2x.output);
+        // 4× APISR matches Real-ESRGAN's 1024 cap and differs from 2× APISR.
         assert_eq!(apisr_4x, esrgan_4x);
         assert_ne!(apisr_4x.output, apisr_2x.output);
     }
