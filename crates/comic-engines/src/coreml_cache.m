@@ -3,7 +3,37 @@
 #include <stdlib.h>
 #include <string.h>
 
-static int g_ane_wedged = 0;
+static NSMutableSet<NSString *> *g_wedged_models = nil;
+static NSLock *g_wedged_lock = nil;
+
+static void comic_coreml_ensure_wedged_state(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        g_wedged_models = [[NSMutableSet alloc] init];
+        g_wedged_lock = [[NSLock alloc] init];
+    });
+}
+
+static BOOL comic_coreml_is_model_wedged(NSString *key) {
+    if (key.length == 0) {
+        return NO;
+    }
+    comic_coreml_ensure_wedged_state();
+    [g_wedged_lock lock];
+    BOOL wedged = [g_wedged_models containsObject:key];
+    [g_wedged_lock unlock];
+    return wedged;
+}
+
+static void comic_coreml_mark_model_wedged(NSString *key) {
+    if (key.length == 0) {
+        return;
+    }
+    comic_coreml_ensure_wedged_state();
+    [g_wedged_lock lock];
+    [g_wedged_models addObject:key];
+    [g_wedged_lock unlock];
+}
 
 static NSString *comic_coreml_cache_dir(void) {
     const char *envDir = getenv("PURECOMIC_COREML_CACHE_DIR");
@@ -74,9 +104,10 @@ MLModel *comic_coreml_load_model(NSURL *compiled, MLModelConfiguration *cfg, NSE
     BOOL forceGpu = (env && strcmp(env, "gpu") == 0);
     BOOL forceAll = (env && strcmp(env, "all") == 0);
 
+    NSString *modelKey = compiled.lastPathComponent ?: compiled.path;
     if (forceGpu) {
         cfg.computeUnits = MLComputeUnitsCPUAndGPU;
-    } else if (!forceAll && __atomic_load_n(&g_ane_wedged, __ATOMIC_ACQUIRE) != 0) {
+    } else if (!forceAll && comic_coreml_is_model_wedged(modelKey)) {
         cfg.computeUnits = MLComputeUnitsCPUAndGPU;
     }
 
@@ -109,7 +140,7 @@ MLModel *comic_coreml_load_model(NSURL *compiled, MLModelConfiguration *cfg, NSE
         dispatch_semaphore_signal(sem);
     });
 
-    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(12 * NSEC_PER_SEC));
+    dispatch_time_t deadline = dispatch_time(DISPATCH_TIME_NOW, (int64_t)(15 * NSEC_PER_SEC));
     if (dispatch_semaphore_wait(sem, deadline) == 0) {
         if (err && !aneModel) {
             *err = aneErr;
@@ -118,8 +149,8 @@ MLModel *comic_coreml_load_model(NSURL *compiled, MLModelConfiguration *cfg, NSE
     }
 
     __atomic_store_n(&timedOut, 1, __ATOMIC_RELEASE);
-    NSLog(@"PureComic: Core ML ANE load timed out (>12s); falling back to Metal GPU (%@)", compiled.lastPathComponent);
-    __atomic_store_n(&g_ane_wedged, 1, __ATOMIC_RELEASE);
+    NSLog(@"PureComic: Core ML ANE load timed out (>15s); falling back to Metal GPU for %@", modelKey);
+    comic_coreml_mark_model_wedged(modelKey);
     MLModelConfiguration *gpuCfg = [cfg copy];
     gpuCfg.computeUnits = MLComputeUnitsCPUAndGPU;
     return [MLModel modelWithContentsOfURL:compiled configuration:gpuCfg error:err];

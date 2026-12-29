@@ -29,7 +29,7 @@ pub(crate) fn reclaim_memory() {
 static IDLE_UNLOAD_EPOCH: AtomicU64 = AtomicU64::new(0);
 static COREML_ACTIVITY_LOCK: LazyLock<Arc<RwLock<()>>> =
     LazyLock::new(|| Arc::new(RwLock::new(())));
-const IDLE_UNLOAD_DELAY: Duration = Duration::from_secs(30);
+const IDLE_UNLOAD_DELAY: Duration = Duration::from_secs(180);
 
 pub(crate) fn bump_idle_unload_epoch() -> u64 {
     IDLE_UNLOAD_EPOCH.fetch_add(1, Ordering::AcqRel) + 1

@@ -207,32 +207,6 @@ static int comic_tensor_ensure_output_scratch(ComicTensorSlot *s, int out_inner,
     return 0;
 }
 
-static void comic_tensor_warmup(ComicTensorSlot *s) {
-    if (!s->model) {
-        return;
-    }
-    MLMultiArrayDataType wantType = comic_tensor_model_input_type(s->model, s->input_name);
-    if (comic_tensor_ensure_inputs(s, wantType) != 0) {
-        return;
-    }
-    const NSInteger n = s->in0.count;
-    if (s->in0.dataType == MLMultiArrayDataTypeFloat16) {
-        __fp16 *p = (__fp16 *)s->in0.dataPointer;
-        const __fp16 half = (__fp16)0.5f;
-        for (NSInteger i = 0; i < n; i++) {
-            p[i] = half;
-        }
-    } else {
-        float *p = (float *)s->in0.dataPointer;
-        for (NSInteger i = 0; i < n; i++) {
-            p[i] = 0.5f;
-        }
-    }
-    s->feat0.array = s->in0;
-    NSError *err = nil;
-    (void)[s->model predictionFromFeatures:s->feat0 error:&err];
-}
-
 static MLModel *comic_tensor_compile_load(NSString *path, NSError **err) {
     BOOL isDir = NO;
     BOOL exists = [[NSFileManager defaultManager] fileExistsAtPath:path isDirectory:&isDir];
@@ -271,14 +245,6 @@ static MLModel *comic_tensor_compile_load(NSString *path, NSError **err) {
     if ([cfg respondsToSelector:@selector(setAllowLowPrecisionAccumulationOnGPU:)]) {
         cfg.allowLowPrecisionAccumulationOnGPU = YES;
     }
-#if defined(__MAC_OS_X_VERSION_MAX_ALLOWED) && __MAC_OS_X_VERSION_MAX_ALLOWED >= 150000
-    if ([[NSProcessInfo processInfo]
-            isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){15, 0, 0}]) {
-        MLOptimizationHints *hints = cfg.optimizationHints;
-        hints.specializationStrategy = MLSpecializationStrategyFastPrediction;
-        cfg.optimizationHints = hints;
-    }
-#endif
     MLModel *model = comic_coreml_load_model(compiled, cfg, err);
     if (!model && compiled != url) {
         model = comic_coreml_load_model(url, cfg, err);
@@ -316,7 +282,6 @@ int comic_tensor_coreml_load(int slot, const char *model_path) {
         s->loaded_path = [path copy];
         s->input_name = comic_tensor_pick_input_name(model);
         s->output_name = comic_tensor_pick_output_name(model);
-        comic_tensor_warmup(s);
     }
     [s->lock unlock];
     return 0;

@@ -492,14 +492,16 @@ pub async fn dispatch(
         }
         "engine.status" => {
             let mut st = scheduler.engine().status();
-            let cfg = scheduler.config();
-            let jobs = cfg.resolved_waifu2x_jobs();
-            let mode = if cfg.use_directory_enhance() {
-                "目录批处理"
-            } else {
-                "逐页并行"
-            };
-            st.detail = format!("{} · {} · 线程 -j {}", st.detail, mode, jobs);
+            if !st.id.ends_with("-coreml") {
+                let cfg = scheduler.config();
+                let jobs = cfg.resolved_waifu2x_jobs();
+                let mode = if cfg.use_directory_enhance() {
+                    "目录批处理"
+                } else {
+                    "逐页并行"
+                };
+                st.detail = format!("{} · {} · 线程 -j {}", st.detail, mode, jobs);
+            }
             to_value(st)
         }
         "engine.preview_page" => {
@@ -555,7 +557,7 @@ pub async fn dispatch(
                 "逐页并行"
             };
             for e in &mut list {
-                if !e.detail.contains("线程 -j") {
+                if !e.id.ends_with("-coreml") && !e.detail.contains("线程 -j") {
                     e.detail = format!("{} · {} · 线程 -j {}", e.detail, mode, jobs);
                 }
             }

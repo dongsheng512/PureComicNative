@@ -271,6 +271,11 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
 
 /// Do not shrink typical scans before Waifu2x; 2× of 2560 still fits the cache.
 pub const MAX_INPUT_SIDE: u32 = 2560;
+/// 2× MangaJaNai 1600p: trained specifically for ~1600px tall manga pages;
+/// capping reader input at 1600px matches halftone dot frequency and cuts tile count 2–3×.
+pub const MANGAJANAI_INPUT_SIDE: u32 = 1600;
+/// 2× APISR RRDB reader cap: 1920px -> 3840px covers 4K/5K displays while halving tile count.
+pub const APISR_2X_INPUT_SIDE: u32 = 1920;
 /// 4× Real-ESRGAN: keep enough source pixels so balloon text stays readable.
 /// 512 crushed 1920px pages and the net painted mushy glyphs.
 pub const ESRGAN_INPUT_SIDE: u32 = 1024;
@@ -280,6 +285,8 @@ pub fn reader_input_cap(engine: &str) -> u32 {
         "realesrgan-coreml" | "esrgan-coreml" | "esrgan-anime" | "animevideo-coreml" => {
             ESRGAN_INPUT_SIDE
         }
+        "mangajanai-coreml" | "mangajanai" | "manga-janai" => MANGAJANAI_INPUT_SIDE,
+        "apisr-coreml" | "apisr" => APISR_2X_INPUT_SIDE,
         _ => MAX_INPUT_SIDE,
     }
 }
@@ -530,6 +537,10 @@ pub fn reader_input_cap_for_kind(
 ) -> u32 {
     if crate::estimate::uses_4x_input_cap(engine, scale.as_u8()) {
         ESRGAN_INPUT_SIDE
+    } else if matches!(engine, comic_engines::EngineKind::MangaJanaiCoreMl) {
+        MANGAJANAI_INPUT_SIDE
+    } else if matches!(engine, comic_engines::EngineKind::ApisrCoreMl) {
+        APISR_2X_INPUT_SIDE
     } else {
         MAX_INPUT_SIDE
     }
@@ -1146,7 +1157,7 @@ mod tests {
         }))
         .unwrap();
         assert!(mj.starts_with("mangajanai-coreml-"), "{mj}");
-        assert!(mj.contains("-s2-n0-c2560-"), "{mj}");
+        assert!(mj.contains("-s2-n0-c1600-"), "{mj}");
 
         let apisr_2x = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("apisr".into()),
@@ -1167,7 +1178,7 @@ mod tests {
         }))
         .unwrap();
         assert!(apisr_2x.starts_with("apisr-coreml-"), "{apisr_2x}");
-        assert!(apisr_2x.contains("-s2-n0-c2560-"), "{apisr_2x}");
+        assert!(apisr_2x.contains("-s2-n0-c1920-"), "{apisr_2x}");
         assert_eq!(apisr_2x, apisr_3x_clamped);
         assert!(apisr_4x.starts_with("apisr-coreml-"), "{apisr_4x}");
         assert!(apisr_4x.contains("-s4-n0-c1024-"), "{apisr_4x}");
@@ -1187,14 +1198,14 @@ mod tests {
                 comic_engines::EngineKind::MangaJanaiCoreMl,
                 comic_engines::ScaleFactor::X2
             ),
-            MAX_INPUT_SIDE
+            MANGAJANAI_INPUT_SIDE
         );
         assert_eq!(
             reader_input_cap_for_kind(
                 comic_engines::EngineKind::ApisrCoreMl,
                 comic_engines::ScaleFactor::X2
             ),
-            MAX_INPUT_SIDE
+            APISR_2X_INPUT_SIDE
         );
         assert_eq!(
             reader_input_cap_for_kind(
@@ -1216,7 +1227,7 @@ mod tests {
         opts_4x.scale = comic_engines::ScaleFactor::X2;
         let p2 = reader_engine_params(&opts_4x);
         assert_eq!(p2.scale, comic_engines::ScaleFactor::X2);
-        assert_eq!(p2.input_max_side, Some(MAX_INPUT_SIDE));
+        assert_eq!(p2.input_max_side, Some(APISR_2X_INPUT_SIDE));
     }
 
     #[test]

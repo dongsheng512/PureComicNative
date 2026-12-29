@@ -238,6 +238,7 @@ extension ReaderViewModel {
                         }
                         await self.decodeEnhancedPages(res.map { Int($0.index) })
                     } else {
+                        var doneCount = 0
                         for pageIdx in uncachedVisible {
                             guard !Task.isCancelled, self.aiGeneration == gen else { return }
                             let res = try await self.client.enhanceReaderPages(
@@ -251,6 +252,11 @@ extension ReaderViewModel {
                                 self.enhancedFiles[Int(file.index)] = file
                             }
                             await self.decodeEnhancedPages(res.map { Int($0.index) })
+                            doneCount += 1
+                            self.inFlightAiPages.remove(Int(pageIdx))
+                            if doneCount < uncachedVisible.count {
+                                self.enhanceMessage = "已完成 \(doneCount)/\(uncachedVisible.count) 页 · AI 精修中..."
+                            }
                         }
                     }
                 }
