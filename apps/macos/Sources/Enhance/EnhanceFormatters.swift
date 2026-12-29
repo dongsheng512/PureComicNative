@@ -1,5 +1,6 @@
 import AppKit
 import DaemonClient
+import DesignSystem
 import Foundation
 import ImageIO
 
@@ -80,11 +81,17 @@ public enum EnhanceFormatters {
     }
 
     public static func decodeDataURLCGImage(_ dataUrl: String) -> CGImage? {
-        guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
-        let base64Str = String(dataUrl[dataUrl.index(after: comma)...])
-        guard let data = Data(base64Encoded: base64Str) else { return nil }
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
-        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+        autoreleasepool {
+            guard let comma = dataUrl.firstIndex(of: ",") else { return nil }
+            let base64Str = String(dataUrl[dataUrl.index(after: comma)...])
+            guard let data = Data(base64Encoded: base64Str) else { return nil }
+            let opts: [CFString: Any] = [kCGImageSourceShouldCache: false]
+            guard let source = CGImageSourceCreateWithData(data as CFData, opts as CFDictionary),
+                  let rawCG = CGImageSourceCreateImageAtIndex(source, 0, opts as CFDictionary) else {
+                return nil
+            }
+            return ImageIODecoder.materializeOwnedCGImage(rawCG, compactGrayscale: false)
+        }
     }
 
     public static func decodeDataURLImage(_ dataUrl: String) -> NSImage? {

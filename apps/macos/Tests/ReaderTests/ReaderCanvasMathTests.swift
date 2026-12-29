@@ -74,6 +74,13 @@ struct ReaderCanvasMathTests {
 
         let colorCG = try #require(ImageIODecoder.decodeThumbnailCGImage(url: colorURL, maxPixelSize: 128))
         #expect(colorCG.bitsPerPixel > 8)
+
+        // Repeated owned decodes must succeed cleanly and reclaim idle malloc pages
+        for _ in 0..<20 {
+            let owned = ImageIODecoder.decodeThumbnailCGImage(url: colorURL, maxPixelSize: 128)
+            #expect(owned != nil)
+        }
+        MemoryPressureHelper.reclaimMallocPages()
     }
 
     @Test("clampedPanOffset zeroes when content fits and clamps symmetrically on overflow")
