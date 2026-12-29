@@ -226,7 +226,7 @@ impl EngineHub {
                 if self.allow_mock {
                     return Ok(self.mock.clone());
                 }
-                Err("未找到 SPAN Core ML 模型（2x_HFA2kSPAN）".into())
+                Err("未找到 SPAN Core ML 模型（2x_ModernSpanimationV1）".into())
             }
             EngineKind::ApisrCoreMl => {
                 if let Some(e) = &self.apisr_coreml {
@@ -318,13 +318,13 @@ impl EngineHub {
         let span_ok = self.span_coreml.is_some();
         out.push(EngineInfo {
             id: "span-coreml".into(),
-            label: "HFA2k SPAN 2×（极速 / ANE）".into(),
+            label: "SPAN 2×（极速原味 / ANE）".into(),
             available: span_ok,
             detail: self.status_for(EngineKind::SpanCoreMl).detail,
             scales: vec![2],
             models: vec![EngineModelInfo {
-                id: "hfa2k-span".into(),
-                label: "HFA2k SPAN · 2×".into(),
+                id: "modernspanimation-v1".into(),
+                label: "ModernSpanimation v1 · 2×".into(),
             }],
         });
         let apisr_ok = self.apisr_coreml.is_some();

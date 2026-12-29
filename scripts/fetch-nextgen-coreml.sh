@@ -95,19 +95,19 @@ convert_model() {
 }
 
 fetch_span() {
-  echo "==> [span] 2xHFA2kSPAN (CC-BY-4.0)"
+  echo "==> [span] 2x_ModernSpanimationV1 (MIT)"
   local out_dir="$ROOT/third_party/span-coreml"
-  local pkg="$out_dir/2x_HFA2kSPAN.mlpackage"
-  local mlc="$out_dir/2x_HFA2kSPAN.mlmodelc"
+  local pkg="$out_dir/2x_ModernSpanimationV1.mlpackage"
+  local mlc="$out_dir/2x_ModernSpanimationV1.mlmodelc"
   if [[ -d "$pkg" && -d "$mlc" ]]; then
     echo "already ready: $mlc"
     return 0
   fi
-  local pth="$CACHE/2xHFA2kSPAN.pth"
+  local pth="$CACHE/2x_ModernSpanimationV1.pth"
   download_if_missing \
-    "https://github.com/Phhofm/models/releases/download/2xHFA2kSPAN/2xHFA2kSPAN.pth" \
+    "https://github.com/TNTwise/Models/releases/download/2x_ModernSpanimationV1/2x_ModernSpanimationV1.pth" \
     "$pth"
-  convert_model "span" "$pth" "$out_dir" "2x_HFA2kSPAN"
+  convert_model "span" "$pth" "$out_dir" "2x_ModernSpanimationV1"
 }
 
 fetch_apisr() {

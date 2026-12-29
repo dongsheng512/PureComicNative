@@ -445,11 +445,16 @@ fn resolve_named_coreml_in_subdir(subdir: &str, names: &[&str]) -> Option<PathBu
     resolve_named_coreml_in_roots(&dirs, subdir, names)
 }
 
-/// HFA2k SPAN 2× Core ML（优先 `.mlmodelc`，回退 `.mlpackage`）。
+/// SPAN 2× Core ML（优先 `2x_ModernSpanimationV1.mlmodelc`，回退旧版 `2x_HFA2kSPAN`）。
 pub fn resolve_span_coreml_model() -> Option<PathBuf> {
     resolve_named_coreml_in_subdir(
         "span-coreml",
-        &["2x_HFA2kSPAN.mlmodelc", "2x_HFA2kSPAN.mlpackage"],
+        &[
+            "2x_ModernSpanimationV1.mlmodelc",
+            "2x_ModernSpanimationV1.mlpackage",
+            "2x_HFA2kSPAN.mlmodelc",
+            "2x_HFA2kSPAN.mlpackage",
+        ],
     )
 }
 
@@ -650,17 +655,22 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let tp = dir.path().join("third_party");
         let sub = tp.join("span-coreml");
-        std::fs::create_dir_all(sub.join("2x_HFA2kSPAN.mlpackage")).unwrap();
+        std::fs::create_dir_all(sub.join("2x_ModernSpanimationV1.mlpackage")).unwrap();
         let roots = vec![tp.clone()];
-        let names = ["2x_HFA2kSPAN.mlmodelc", "2x_HFA2kSPAN.mlpackage"];
+        let names = [
+            "2x_ModernSpanimationV1.mlmodelc",
+            "2x_ModernSpanimationV1.mlpackage",
+            "2x_HFA2kSPAN.mlmodelc",
+            "2x_HFA2kSPAN.mlpackage",
+        ];
         assert_eq!(
             resolve_named_coreml_in_roots(&roots, "span-coreml", &names),
-            Some(sub.join("2x_HFA2kSPAN.mlpackage"))
+            Some(sub.join("2x_ModernSpanimationV1.mlpackage"))
         );
-        std::fs::create_dir_all(sub.join("2x_HFA2kSPAN.mlmodelc")).unwrap();
+        std::fs::create_dir_all(sub.join("2x_ModernSpanimationV1.mlmodelc")).unwrap();
         assert_eq!(
             resolve_named_coreml_in_roots(&roots, "span-coreml", &names),
-            Some(sub.join("2x_HFA2kSPAN.mlmodelc"))
+            Some(sub.join("2x_ModernSpanimationV1.mlmodelc"))
         );
 
         let res_sub = tp.join("resources/mangajanai-coreml");

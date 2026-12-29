@@ -57,7 +57,7 @@ public enum EngineCatalog {
             return "apisr-coreml"
         case "mangajanai-coreml", "mangajanai", "manga-janai":
             return "mangajanai-coreml"
-        case "span-coreml", "span", "hfa2kspan",
+        case "span-coreml", "span", "modernspanimation", "hfa2kspan",
              "animevideo", "animevideo-coreml", "avd":
             return "span-coreml"
         case "realcugan", "realcugan-coreml", "realcugan_coreml",

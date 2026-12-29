@@ -1,4 +1,4 @@
-//! In-process HFA2k SPAN 2× via Core ML (macOS). Fast, sharp anime/comic upscaling.
+//! In-process ModernSpanimationV1 SPAN 2× via Core ML (macOS). Fast, tone-accurate comic upscaling.
 
 use crate::coreml_runner::InferContext;
 use crate::tensor_coreml::{self, SLOT_SPAN};
@@ -67,7 +67,7 @@ impl UpscaleEngine for SpanCoreMlEngine {
                 id: LABEL.into(),
                 available: true,
                 detail: format!("Core ML 就绪 · {}", self.model_path.display()),
-                version: Some("hfa2k-span-2x".into()),
+                version: Some("modernspanimation-v1-2x".into()),
                 threads: None,
                 mode: Some("Core ML".into()),
                 is_mock: false,
@@ -75,7 +75,7 @@ impl UpscaleEngine for SpanCoreMlEngine {
             EngineAvailability::MissingBinary => EngineStatus {
                 id: LABEL.into(),
                 available: false,
-                detail: "未找到 SPAN Core ML 模型（2x_HFA2kSPAN）".into(),
+                detail: "未找到 SPAN Core ML 模型（2x_ModernSpanimationV1）".into(),
                 version: None,
                 threads: None,
                 mode: None,
@@ -152,6 +152,11 @@ mod tests {
 
     fn smoke_model_path() -> Option<PathBuf> {
         let candidates = [
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../third_party/span-coreml/2x_ModernSpanimationV1.mlmodelc"),
+            PathBuf::from(
+                "/Users/dongsheng/Documents/Code/MyTools/PureComicNative/third_party/span-coreml/2x_ModernSpanimationV1.mlmodelc",
+            ),
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../third_party/span-coreml/2x_HFA2kSPAN.mlmodelc"),
             PathBuf::from(

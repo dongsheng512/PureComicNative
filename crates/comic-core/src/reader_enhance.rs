@@ -227,7 +227,7 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
         "realesrgan-coreml" => "anime-6b-4x-v2",
         "realcugan-coreml" => "se-2x-v2",
         "animevideo-coreml" => "v3-4x-fp16",
-        "span-coreml" => "hfa2k-2x-v1",
+        "span-coreml" => "modernspan-2x-v2",
         "apisr-coreml" => {
             if opts.scale == comic_engines::ScaleFactor::X4 {
                 "rrdb-4x-v1"

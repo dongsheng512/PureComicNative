@@ -53,7 +53,7 @@ Pin：`third_party/animevideo-coreml.pin.json`。`.mlpackage` / `.mlmodelc` 不�
 
 | 参数 | 输出目录 | 定位与特点 | 上游许可 |
 | --- | --- | --- | --- |
-| `span` | `third_party/span-coreml/2x_HFA2kSPAN.{mlpackage,mlmodelc}` | **SPAN 2×** 极速保真，轻量 ANE 友好，亚秒出图 | `CC-BY-4.0` |
+| `span` | `third_party/span-coreml/2x_ModernSpanimationV1.{mlpackage,mlmodelc}` | **SPAN 2×** 极速原味，黑白与彩漫无暗偏，轻量 ANE 友好 | `MIT` |
 | `apisr` | `third_party/apisr-coreml/{2x,4x}_APISR_RRDB.{mlpackage,mlmodelc}` | **APISR 2×/4×** 彩漫精修，线条锐利无油画感（来自 `v0.1.0` / `v0.2.0`） | `MIT-NC-1.0` |
 | `mangajanai` | `third_party/mangajanai-coreml/2x_MangaJaNai_1600p.{mlpackage,mlmodelc}` | **MangaJaNai 2×** 黑白网点专精（仅从 V1 ModelsOnly zip 提取 1600p 权重并自动清理 zip） | `CC-BY-NC-4.0` |
 

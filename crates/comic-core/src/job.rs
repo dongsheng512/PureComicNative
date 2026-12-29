@@ -219,7 +219,7 @@ pub fn parse_engine_kind(id: &str) -> AppResult<EngineKind> {
         "waifu2x-vulkan" | "waifu2x-ncnn" => Ok(EngineKind::Waifu2x),
         "realesrgan-coreml" | "esrgan-coreml" | "esrgan-anime" => Ok(EngineKind::RealEsrganCoreMl),
         "animevideo-coreml" | "animevideo" | "avd" => Ok(EngineKind::AnimeVideoCoreMl),
-        "span-coreml" | "span" | "hfa2kspan" => Ok(EngineKind::SpanCoreMl),
+        "span-coreml" | "span" | "modernspanimation" | "hfa2kspan" => Ok(EngineKind::SpanCoreMl),
         "apisr-coreml" | "apisr" => Ok(EngineKind::ApisrCoreMl),
         "mangajanai-coreml" | "mangajanai" | "manga-janai" => Ok(EngineKind::MangaJanaiCoreMl),
         "realcugan-vulkan" | "realcugan-ncnn" => Ok(EngineKind::RealCugan),

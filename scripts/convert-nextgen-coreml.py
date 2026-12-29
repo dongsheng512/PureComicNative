@@ -11,8 +11,8 @@ Run via uv:
   uv run --with "torch==2.7.0" --with coremltools --with spandrel --with pillow --with numpy \
     python3 scripts/convert-nextgen-coreml.py \
     --model span \
-    --weights third_party/.cache/nextgen-coreml/2xHFA2kSPAN.pth \
-    --out third_party/span-coreml/2x_HFA2kSPAN.mlpackage
+    --weights third_party/.cache/nextgen-coreml/2x_ModernSpanimationV1.pth \
+    --out third_party/span-coreml/2x_ModernSpanimationV1.mlpackage
 """
 
 from __future__ import annotations
@@ -34,7 +34,7 @@ PAD_SIZE = (INPUT_SIZE - PATCH_SIZE) // 2  # 128
 INNER_MARGIN = (INPUT_SIZE - INNER_SIZE) // 2  # 192
 
 MODEL_SPECS: dict[str, dict[str, object]] = {
-    "span": {"expected_scale": 2, "desc": "SPAN 2x (2xHFA2kSPAN)"},
+    "span": {"expected_scale": 2, "desc": "SPAN 2x (2x_ModernSpanimationV1)"},
     "apisr-2x": {"expected_scale": 2, "desc": "APISR RRDB 2x"},
     "apisr-4x": {"expected_scale": 4, "desc": "APISR RRDB 4x"},
     "mangajanai": {"expected_scale": 2, "desc": "MangaJaNai 1600p 2x (ESRGAN RRDB)"},
