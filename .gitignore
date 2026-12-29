@@ -37,6 +37,12 @@ third_party/realcugan-coreml/*.mlpackage/
 third_party/realcugan-coreml/*.mlmodelc/
 third_party/animevideo-coreml/*.mlpackage/
 third_party/animevideo-coreml/*.mlmodelc/
+third_party/span-coreml/*.mlpackage/
+third_party/span-coreml/*.mlmodelc/
+third_party/apisr-coreml/*.mlpackage/
+third_party/apisr-coreml/*.mlmodelc/
+third_party/mangajanai-coreml/*.mlpackage/
+third_party/mangajanai-coreml/*.mlmodelc/
 third_party/ncnn-vulkan/.cache/
 third_party/ncnn-vulkan/waifu2x-ncnn-vulkan/bin/
 third_party/ncnn-vulkan/realcugan-ncnn-vulkan/bin/
@@ -55,6 +61,9 @@ third_party/models-cunet/**
 !third_party/realesrgan-coreml/.gitkeep
 !third_party/realcugan-coreml/.gitkeep
 !third_party/animevideo-coreml/.gitkeep
+!third_party/span-coreml/.gitkeep
+!third_party/apisr-coreml/.gitkeep
+!third_party/mangajanai-coreml/.gitkeep
 
 # Keep pin metadata & notices tracked
 !third_party/NOTICE
