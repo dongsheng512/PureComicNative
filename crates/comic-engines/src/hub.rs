@@ -1,11 +1,13 @@
 //! Multi-engine catalog: pick per job without restarting the app.
 
 use crate::{
-    resolve_animevideo_coreml_model, resolve_realcugan_coreml_model, resolve_realcugan_paths,
-    resolve_realesrgan_coreml_model, resolve_waifu2x_coreml_model, resolve_waifu2x_paths,
-    AnimeVideoCoreMlEngine, EngineAvailability, EngineKind, EngineStatus, MockEngine,
-    RealCuganCoreMlEngine, RealCuganEngine, RealEsrganCoreMlEngine, UpscaleEngine,
-    Waifu2xCoreMlEngine, Waifu2xEngine,
+    resolve_animevideo_coreml_model, resolve_apisr_coreml_model,
+    resolve_apisr_coreml_model_for_scale, resolve_mangajanai_coreml_model,
+    resolve_realcugan_coreml_model, resolve_realcugan_paths, resolve_realesrgan_coreml_model,
+    resolve_span_coreml_model, resolve_waifu2x_coreml_model, resolve_waifu2x_paths,
+    AnimeVideoCoreMlEngine, ApisrCoreMlEngine, EngineAvailability, EngineKind, EngineStatus,
+    MangaJanaiCoreMlEngine, MockEngine, RealCuganCoreMlEngine, RealCuganEngine,
+    RealEsrganCoreMlEngine, SpanCoreMlEngine, UpscaleEngine, Waifu2xCoreMlEngine, Waifu2xEngine,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -28,6 +30,21 @@ pub struct EngineModelInfo {
     pub label: String,
 }
 
+fn apisr_scales_from_installed(has_2x: bool, has_4x: bool) -> Vec<u8> {
+    let mut scales = Vec::new();
+    if has_2x {
+        scales.push(2);
+    }
+    if has_4x {
+        scales.push(4);
+    }
+    if scales.is_empty() {
+        vec![2, 4]
+    } else {
+        scales
+    }
+}
+
 #[derive(Clone)]
 pub struct EngineHub {
     mock: Arc<MockEngine>,
@@ -36,6 +53,11 @@ pub struct EngineHub {
     realesrgan_coreml: Option<Arc<RealEsrganCoreMlEngine>>,
     realcugan_coreml: Option<Arc<RealCuganCoreMlEngine>>,
     animevideo_coreml: Option<Arc<AnimeVideoCoreMlEngine>>,
+    span_coreml: Option<Arc<SpanCoreMlEngine>>,
+    apisr_coreml: Option<Arc<ApisrCoreMlEngine>>,
+    apisr_has_2x: bool,
+    apisr_has_4x: bool,
+    mangajanai_coreml: Option<Arc<MangaJanaiCoreMlEngine>>,
     realcugan: Option<Arc<RealCuganEngine>>,
     allow_mock: bool,
 }
@@ -55,6 +77,11 @@ impl EngineHub {
                 realesrgan_coreml: None,
                 realcugan_coreml: None,
                 animevideo_coreml: None,
+                span_coreml: None,
+                apisr_coreml: None,
+                apisr_has_2x: false,
+                apisr_has_4x: false,
+                mangajanai_coreml: None,
                 realcugan: None,
                 allow_mock: true,
             };
@@ -80,6 +107,13 @@ impl EngineHub {
             resolve_realcugan_coreml_model().map(|p| Arc::new(RealCuganCoreMlEngine::new(p)));
         let animevideo_coreml =
             resolve_animevideo_coreml_model().map(|p| Arc::new(AnimeVideoCoreMlEngine::new(p)));
+        let span_coreml = resolve_span_coreml_model().map(|p| Arc::new(SpanCoreMlEngine::new(p)));
+        let apisr_has_2x = resolve_apisr_coreml_model_for_scale(2).is_some();
+        let apisr_has_4x = resolve_apisr_coreml_model_for_scale(4).is_some();
+        let apisr_coreml =
+            resolve_apisr_coreml_model().map(|p| Arc::new(ApisrCoreMlEngine::new(p)));
+        let mangajanai_coreml =
+            resolve_mangajanai_coreml_model().map(|p| Arc::new(MangaJanaiCoreMlEngine::new(p)));
         let realcugan = resolve_realcugan_paths().and_then(|p| {
             let mut eng = RealCuganEngine::new(p.binary, p.models_root);
             eng.expected_sha256 = crate::paths::expected_binary_sha256(
@@ -99,6 +133,11 @@ impl EngineHub {
             realesrgan_coreml,
             realcugan_coreml,
             animevideo_coreml,
+            span_coreml,
+            apisr_coreml,
+            apisr_has_2x,
+            apisr_has_4x,
+            mangajanai_coreml,
             realcugan,
             allow_mock,
         }
@@ -107,12 +146,18 @@ impl EngineHub {
     pub fn default_kind(&self) -> EngineKind {
         if self.realcugan_coreml.is_some() {
             EngineKind::RealCuganCoreMl
+        } else if self.span_coreml.is_some() {
+            EngineKind::SpanCoreMl
+        } else if self.apisr_coreml.is_some() {
+            EngineKind::ApisrCoreMl
         } else if self.waifu2x_coreml.is_some() {
             EngineKind::Waifu2xCoreMl
         } else if self.realesrgan_coreml.is_some() {
             EngineKind::RealEsrganCoreMl
         } else if self.animevideo_coreml.is_some() {
             EngineKind::AnimeVideoCoreMl
+        } else if self.mangajanai_coreml.is_some() {
+            EngineKind::MangaJanaiCoreMl
         } else {
             EngineKind::RealCuganCoreMl
         }
@@ -174,6 +219,33 @@ impl EngineHub {
                         .into(),
                 )
             }
+            EngineKind::SpanCoreMl => {
+                if let Some(e) = &self.span_coreml {
+                    return Ok(e.clone());
+                }
+                if self.allow_mock {
+                    return Ok(self.mock.clone());
+                }
+                Err("未找到 SPAN Core ML 模型（2x_HFA2kSPAN）".into())
+            }
+            EngineKind::ApisrCoreMl => {
+                if let Some(e) = &self.apisr_coreml {
+                    return Ok(e.clone());
+                }
+                if self.allow_mock {
+                    return Ok(self.mock.clone());
+                }
+                Err("未找到 APISR Core ML 模型（2x/4x_APISR_RRDB）".into())
+            }
+            EngineKind::MangaJanaiCoreMl => {
+                if let Some(e) = &self.mangajanai_coreml {
+                    return Ok(e.clone());
+                }
+                if self.allow_mock {
+                    return Ok(self.mock.clone());
+                }
+                Err("未找到 MangaJaNai Core ML 模型（2x_MangaJaNai_1600p）".into())
+            }
             EngineKind::RealCugan => {
                 if let Some(e) = &self.realcugan {
                     return Ok(e.clone());
@@ -198,6 +270,9 @@ impl EngineHub {
                     EngineKind::RealEsrganCoreMl => "realesrgan-coreml".into(),
                     EngineKind::RealCuganCoreMl => "realcugan-coreml".into(),
                     EngineKind::AnimeVideoCoreMl => "animevideo-coreml".into(),
+                    EngineKind::SpanCoreMl => "span-coreml".into(),
+                    EngineKind::ApisrCoreMl => "apisr-coreml".into(),
+                    EngineKind::MangaJanaiCoreMl => "mangajanai-coreml".into(),
                     EngineKind::RealCugan => "realcugan".into(),
                     #[cfg(feature = "anime4k")]
                     EngineKind::Anime4K2x => "anime4k".into(),
@@ -239,6 +314,42 @@ impl EngineHub {
                     label: "强力去噪".into(),
                 },
             ],
+        });
+        let span_ok = self.span_coreml.is_some();
+        out.push(EngineInfo {
+            id: "span-coreml".into(),
+            label: "HFA2k SPAN 2×（极速 / ANE）".into(),
+            available: span_ok,
+            detail: self.status_for(EngineKind::SpanCoreMl).detail,
+            scales: vec![2],
+            models: vec![EngineModelInfo {
+                id: "hfa2k-span".into(),
+                label: "HFA2k SPAN · 2×".into(),
+            }],
+        });
+        let apisr_ok = self.apisr_coreml.is_some();
+        out.push(EngineInfo {
+            id: "apisr-coreml".into(),
+            label: "APISR RRDB（彩漫精修 / ANE）".into(),
+            available: apisr_ok,
+            detail: self.status_for(EngineKind::ApisrCoreMl).detail,
+            scales: apisr_scales_from_installed(self.apisr_has_2x, self.apisr_has_4x),
+            models: vec![EngineModelInfo {
+                id: "apisr-rrdb".into(),
+                label: "APISR RRDB · 2×/4×".into(),
+            }],
+        });
+        let mangajanai_ok = self.mangajanai_coreml.is_some();
+        out.push(EngineInfo {
+            id: "mangajanai-coreml".into(),
+            label: "MangaJaNai 2×（黑白网点 / 智能护色）".into(),
+            available: mangajanai_ok,
+            detail: self.status_for(EngineKind::MangaJanaiCoreMl).detail,
+            scales: vec![2],
+            models: vec![EngineModelInfo {
+                id: "1600p".into(),
+                label: "1600p · 2×".into(),
+            }],
         });
         let cm_ok = self.waifu2x_coreml.is_some();
         out.push(EngineInfo {
@@ -295,6 +406,9 @@ impl EngineHub {
             || self.realesrgan_coreml.is_some()
             || self.realcugan_coreml.is_some()
             || self.animevideo_coreml.is_some()
+            || self.span_coreml.is_some()
+            || self.apisr_coreml.is_some()
+            || self.mangajanai_coreml.is_some()
             || self.realcugan.is_some()
     }
 }
@@ -312,6 +426,11 @@ mod tests {
             realesrgan_coreml: None,
             realcugan_coreml: None,
             animevideo_coreml: None,
+            span_coreml: None,
+            apisr_coreml: None,
+            apisr_has_2x: false,
+            apisr_has_4x: false,
+            mangajanai_coreml: None,
             realcugan: None,
             allow_mock: false,
         }
@@ -329,12 +448,64 @@ mod tests {
     #[test]
     fn default_kind_preserves_priority_order() {
         let mut hub = empty_hub();
+        hub.mangajanai_coreml = Some(Arc::new(MangaJanaiCoreMlEngine::new(PathBuf::from("m"))));
+        assert_eq!(hub.default_kind(), EngineKind::MangaJanaiCoreMl);
         hub.animevideo_coreml = Some(Arc::new(AnimeVideoCoreMlEngine::new(PathBuf::from("a"))));
+        assert_eq!(hub.default_kind(), EngineKind::AnimeVideoCoreMl);
         hub.realesrgan_coreml = Some(Arc::new(RealEsrganCoreMlEngine::new(PathBuf::from("b"))));
         assert_eq!(hub.default_kind(), EngineKind::RealEsrganCoreMl);
         hub.waifu2x_coreml = Some(Arc::new(Waifu2xCoreMlEngine::new(PathBuf::from("c"))));
         assert_eq!(hub.default_kind(), EngineKind::Waifu2xCoreMl);
+        hub.apisr_coreml = Some(Arc::new(ApisrCoreMlEngine::new(PathBuf::from("p"))));
+        assert_eq!(hub.default_kind(), EngineKind::ApisrCoreMl);
+        hub.span_coreml = Some(Arc::new(SpanCoreMlEngine::new(PathBuf::from("s"))));
+        assert_eq!(hub.default_kind(), EngineKind::SpanCoreMl);
         hub.realcugan_coreml = Some(Arc::new(RealCuganCoreMlEngine::new(PathBuf::from("d"))));
         assert_eq!(hub.default_kind(), EngineKind::RealCuganCoreMl);
+    }
+
+    #[test]
+    fn catalog_registers_nextgen_engines_and_dynamic_apisr_scales() {
+        let mut hub = empty_hub();
+        hub.apisr_coreml = Some(Arc::new(ApisrCoreMlEngine::new(PathBuf::from("2x"))));
+        hub.apisr_has_2x = true;
+        hub.apisr_has_4x = false;
+        let cat = hub.catalog();
+        assert!(cat
+            .iter()
+            .any(|e| e.id == "span-coreml" && e.scales == vec![2]));
+        assert!(cat
+            .iter()
+            .any(|e| e.id == "mangajanai-coreml" && e.scales == vec![2]));
+        assert!(cat
+            .iter()
+            .any(|e| e.id == "apisr-coreml" && e.scales == vec![2]));
+
+        hub.apisr_has_2x = false;
+        hub.apisr_has_4x = true;
+        assert_eq!(
+            hub.catalog()
+                .into_iter()
+                .find(|e| e.id == "apisr-coreml")
+                .unwrap()
+                .scales,
+            vec![4]
+        );
+
+        hub.apisr_has_2x = true;
+        hub.apisr_has_4x = true;
+        assert_eq!(
+            hub.catalog()
+                .into_iter()
+                .find(|e| e.id == "apisr-coreml")
+                .unwrap()
+                .scales,
+            vec![2, 4]
+        );
+
+        assert!(EngineKind::SpanCoreMl.is_in_process_coreml());
+        assert!(EngineKind::ApisrCoreMl.is_in_process_coreml());
+        assert!(EngineKind::MangaJanaiCoreMl.is_in_process_coreml());
+        assert!(hub.any_real());
     }
 }

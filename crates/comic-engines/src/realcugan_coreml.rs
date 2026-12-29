@@ -58,30 +58,37 @@ impl RealCuganCoreMlEngine {
     fn load_for_noise(&self, noise: i8) -> Result<(), EngineError> {
         let path = resolve_realcugan_coreml_model_for_noise(noise)
             .unwrap_or_else(|| self.model_path.clone());
-        #[cfg(not(target_os = "macos"))]
-        {
-            let _ = &path;
-            Err(EngineError::Process("仅 macOS 支持 Core ML".into()))
-        }
-        #[cfg(target_os = "macos")]
-        {
-            use std::ffi::CString;
-            let c = CString::new(path.to_string_lossy().as_bytes())
-                .map_err(|e| EngineError::Process(e.to_string()))?;
-            let rc = unsafe { ffi::comic_cugan_coreml_load(c.as_ptr()) };
-            if rc != 0 {
-                return Err(EngineError::Process(format!(
-                    "Real-CUGAN Core ML 加载失败 ({rc}): {}",
-                    path.display()
-                )));
-            }
-            info!(noise, model = %path.display(), "realcugan-coreml model");
-            Ok(())
-        }
+        load_model_direct(&path, noise)
     }
 }
 
-fn infer_rgb(rgb: &RgbImage, cancel: &CancellationToken) -> Result<RgbImage, EngineError> {
+pub(crate) fn load_model_direct(path: &std::path::Path, noise: i8) -> Result<(), EngineError> {
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (path, noise);
+        Err(EngineError::Process("仅 macOS 支持 Core ML".into()))
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::ffi::CString;
+        let c = CString::new(path.to_string_lossy().as_bytes())
+            .map_err(|e| EngineError::Process(e.to_string()))?;
+        let rc = unsafe { ffi::comic_cugan_coreml_load(c.as_ptr()) };
+        if rc != 0 {
+            return Err(EngineError::Process(format!(
+                "Real-CUGAN Core ML 加载失败 ({rc}): {}",
+                path.display()
+            )));
+        }
+        info!(noise, model = %path.display(), "realcugan-coreml model");
+        Ok(())
+    }
+}
+
+pub(crate) fn infer_rgb(
+    rgb: &RgbImage,
+    cancel: &CancellationToken,
+) -> Result<RgbImage, EngineError> {
     if cancel.is_cancelled() {
         return Err(EngineError::Cancelled);
     }

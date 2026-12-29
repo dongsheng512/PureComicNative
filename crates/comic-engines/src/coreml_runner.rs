@@ -348,6 +348,9 @@ where
                 "realcugan-coreml" => crate::EngineKind::RealCuganCoreMl,
                 "realesrgan-coreml" => crate::EngineKind::RealEsrganCoreMl,
                 "animevideo-coreml" => crate::EngineKind::AnimeVideoCoreMl,
+                "span-coreml" => crate::EngineKind::SpanCoreMl,
+                "apisr-coreml" => crate::EngineKind::ApisrCoreMl,
+                "mangajanai-coreml" => crate::EngineKind::MangaJanaiCoreMl,
                 _ => crate::EngineKind::Waifu2xCoreMl,
             };
             crate::unload_other_coreml_models(keep);

@@ -421,6 +421,69 @@ pub fn resolve_animevideo_coreml_model() -> Option<PathBuf> {
     None
 }
 
+fn resolve_named_coreml_in_roots(
+    dirs: &[PathBuf],
+    subdir: &str,
+    names: &[&str],
+) -> Option<PathBuf> {
+    let nested = format!("resources/{subdir}");
+    for tp in dirs {
+        for root in [tp.join(subdir), tp.join(&nested)] {
+            for name in names {
+                let p = root.join(name);
+                if p.exists() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn resolve_named_coreml_in_subdir(subdir: &str, names: &[&str]) -> Option<PathBuf> {
+    let dirs = coreml_third_party_dirs();
+    resolve_named_coreml_in_roots(&dirs, subdir, names)
+}
+
+/// HFA2k SPAN 2× Core ML（优先 `.mlmodelc`，回退 `.mlpackage`）。
+pub fn resolve_span_coreml_model() -> Option<PathBuf> {
+    resolve_named_coreml_in_subdir(
+        "span-coreml",
+        &["2x_HFA2kSPAN.mlmodelc", "2x_HFA2kSPAN.mlpackage"],
+    )
+}
+
+/// APISR RRDB Core ML 按倍率解析（scale==4 查 4×，其余查 2×；优先 `.mlmodelc`）。
+pub fn resolve_apisr_coreml_model_for_scale(scale: u8) -> Option<PathBuf> {
+    if scale == 4 {
+        resolve_named_coreml_in_subdir(
+            "apisr-coreml",
+            &["4x_APISR_RRDB.mlmodelc", "4x_APISR_RRDB.mlpackage"],
+        )
+    } else {
+        resolve_named_coreml_in_subdir(
+            "apisr-coreml",
+            &["2x_APISR_RRDB.mlmodelc", "2x_APISR_RRDB.mlpackage"],
+        )
+    }
+}
+
+/// Any installed APISR RRDB Core ML model (prefers 2×, falls back to 4×).
+pub fn resolve_apisr_coreml_model() -> Option<PathBuf> {
+    resolve_apisr_coreml_model_for_scale(2).or_else(|| resolve_apisr_coreml_model_for_scale(4))
+}
+
+/// MangaJaNai 1600p 2× Core ML（优先 `.mlmodelc`，回退 `.mlpackage`）。
+pub fn resolve_mangajanai_coreml_model() -> Option<PathBuf> {
+    resolve_named_coreml_in_subdir(
+        "mangajanai-coreml",
+        &[
+            "2x_MangaJaNai_1600p.mlmodelc",
+            "2x_MangaJaNai_1600p.mlpackage",
+        ],
+    )
+}
+
 fn first_existing_dir(paths: &[PathBuf]) -> Option<PathBuf> {
     paths.iter().find(|p| p.is_dir()).cloned()
 }
@@ -579,6 +642,39 @@ mod tests {
         assert_eq!(
             sha_for_host_binary(&text, "realcugan-ncnn-vulkan", realcugan_binary_name()).as_deref(),
             Some("bbbb")
+        );
+    }
+
+    #[test]
+    fn named_coreml_prefers_mlmodelc_over_mlpackage_and_checks_resources() {
+        let dir = tempfile::tempdir().unwrap();
+        let tp = dir.path().join("third_party");
+        let sub = tp.join("span-coreml");
+        std::fs::create_dir_all(sub.join("2x_HFA2kSPAN.mlpackage")).unwrap();
+        let roots = vec![tp.clone()];
+        let names = ["2x_HFA2kSPAN.mlmodelc", "2x_HFA2kSPAN.mlpackage"];
+        assert_eq!(
+            resolve_named_coreml_in_roots(&roots, "span-coreml", &names),
+            Some(sub.join("2x_HFA2kSPAN.mlpackage"))
+        );
+        std::fs::create_dir_all(sub.join("2x_HFA2kSPAN.mlmodelc")).unwrap();
+        assert_eq!(
+            resolve_named_coreml_in_roots(&roots, "span-coreml", &names),
+            Some(sub.join("2x_HFA2kSPAN.mlmodelc"))
+        );
+
+        let res_sub = tp.join("resources/mangajanai-coreml");
+        std::fs::create_dir_all(res_sub.join("2x_MangaJaNai_1600p.mlmodelc")).unwrap();
+        assert_eq!(
+            resolve_named_coreml_in_roots(
+                &roots,
+                "mangajanai-coreml",
+                &[
+                    "2x_MangaJaNai_1600p.mlmodelc",
+                    "2x_MangaJaNai_1600p.mlpackage"
+                ]
+            ),
+            Some(res_sub.join("2x_MangaJaNai_1600p.mlmodelc"))
         );
     }
 }

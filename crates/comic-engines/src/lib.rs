@@ -1,23 +1,30 @@
-//! Upscale engines: trait, mock, Core ML (Waifu2x / Real-CUGAN / Real-ESRGAN), optional Vulkan sidecars.
+//! Upscale engines: trait, mock, Core ML (Waifu2x / Real-CUGAN / Real-ESRGAN / AnimeVideo / SPAN / APISR / MangaJaNai), optional Vulkan sidecars.
 
 mod animevideo_coreml;
+mod apisr_coreml;
 pub(crate) mod coreml_runner;
 mod hub;
 mod jpeg_encode;
+mod mangajanai_coreml;
 mod mock;
 pub mod paths;
 mod realcugan;
 mod realcugan_coreml;
 mod realesrgan_coreml;
 mod resize;
+mod span_coreml;
+mod tensor_coreml;
 mod waifu2x;
 mod waifu2x_coreml;
 
 pub use animevideo_coreml::AnimeVideoCoreMlEngine;
+pub use apisr_coreml::ApisrCoreMlEngine;
 pub use hub::{EngineHub, EngineInfo};
 pub use jpeg_encode::{encode_comic_jpeg, encode_comic_jpeg_with_gray, fit_long_side};
+pub use mangajanai_coreml::MangaJanaiCoreMlEngine;
 pub use mock::MockEngine;
 pub use resize::{resize_dynamic_lanczos3, resize_rgb_lanczos3};
+pub use span_coreml::SpanCoreMlEngine;
 
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
@@ -36,6 +43,7 @@ pub fn unload_all_coreml_models() {
         comic_esrgan_coreml_unload();
         comic_animevideo_coreml_unload();
     }
+    tensor_coreml::unload_all();
 }
 
 /// Unload Core ML engines other than `keep` so only one model set stays resident.
@@ -55,14 +63,24 @@ pub(crate) fn unload_other_coreml_models(keep: EngineKind) {
             comic_animevideo_coreml_unload();
         }
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = keep;
+    if keep != EngineKind::SpanCoreMl {
+        tensor_coreml::unload(tensor_coreml::SLOT_SPAN);
+    }
+    if keep != EngineKind::ApisrCoreMl {
+        tensor_coreml::unload(tensor_coreml::SLOT_APISR_2X);
+        tensor_coreml::unload(tensor_coreml::SLOT_APISR_4X);
+    }
+    if keep != EngineKind::MangaJanaiCoreMl {
+        tensor_coreml::unload(tensor_coreml::SLOT_MANGAJANAI);
+    }
 }
 pub use paths::{
-    host_target_triple, resolve_animevideo_coreml_model, resolve_realcugan_coreml_model,
-    resolve_realcugan_coreml_model_for_noise, resolve_realcugan_paths,
-    resolve_realesrgan_coreml_model, resolve_waifu2x_coreml_model,
-    resolve_waifu2x_coreml_model_for_noise, resolve_waifu2x_paths, RealCuganPaths, Waifu2xPaths,
+    host_target_triple, resolve_animevideo_coreml_model, resolve_apisr_coreml_model,
+    resolve_apisr_coreml_model_for_scale, resolve_mangajanai_coreml_model,
+    resolve_realcugan_coreml_model, resolve_realcugan_coreml_model_for_noise,
+    resolve_realcugan_paths, resolve_realesrgan_coreml_model, resolve_span_coreml_model,
+    resolve_waifu2x_coreml_model, resolve_waifu2x_coreml_model_for_noise, resolve_waifu2x_paths,
+    RealCuganPaths, Waifu2xPaths,
 };
 pub use realcugan::{CuganModelPack, RealCuganEngine};
 pub use realcugan_coreml::RealCuganCoreMlEngine;
@@ -105,6 +123,9 @@ pub enum EngineKind {
     RealEsrganCoreMl,
     RealCuganCoreMl,
     AnimeVideoCoreMl,
+    SpanCoreMl,
+    ApisrCoreMl,
+    MangaJanaiCoreMl,
     RealCugan,
     #[cfg(feature = "anime4k")]
     Anime4K2x,
@@ -120,6 +141,9 @@ impl EngineKind {
                 | Self::RealEsrganCoreMl
                 | Self::AnimeVideoCoreMl
                 | Self::Waifu2xCoreMl
+                | Self::SpanCoreMl
+                | Self::ApisrCoreMl
+                | Self::MangaJanaiCoreMl
         )
     }
 }
