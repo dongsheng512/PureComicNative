@@ -84,7 +84,26 @@ public final class ReaderViewModel {
         }
     }
     public var detectedContentKind: BookContentKind = .unknown
-    public var showOriginalComparison: Bool = false
+    public var showOriginalComparison: Bool = false {
+        didSet {
+            guard showOriginalComparison != oldValue, !sourcePath.isEmpty else { return }
+            if showOriginalComparison {
+                let missing = visibleIndexes.filter { originalImages[$0] == nil }
+                if !missing.isEmpty {
+                    Task { @MainActor [weak self] in
+                        guard let self, self.showOriginalComparison else { return }
+                        await self.ensurePagesLoaded(missing)
+                    }
+                }
+            } else {
+                if viewMode == .webtoon {
+                    evictWebtoonDistantImages(margin: 2)
+                } else {
+                    evictDistantImages(center: pageIndex, radius: spread == .double ? 2 : 1)
+                }
+            }
+        }
+    }
     public var isEnhancing: Bool = false
     public var enhanceMessage: String?
     public var enhanceCacheStats: EnhanceCacheStats?
@@ -233,8 +252,9 @@ public final class ReaderViewModel {
             if let instant = instantPreviewImages[index] {
                 return instant
             }
+            return originalImages[index]
         }
-        return originalImages[index]
+        return originalImages[index] ?? enhancedImages[index] ?? instantPreviewImages[index]
     }
 
     public var engineProfiles: [EngineProfile] {

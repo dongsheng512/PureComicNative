@@ -323,33 +323,45 @@ struct ReaderViewModelTests {
         #expect(vm.webtoonMetricsRecomputeCount == baseline + 1)
     }
 
-    @Test("evictDistantImages keeps visible original for instant compare while dropping off-screen duplicate")
-    func evictDistantImagesPreservesVisibleOriginal() async throws {
+    @Test("evictDistantImages drops duplicate originals when AI enhanced is cached and reloads on compare")
+    func evictDistantImagesReleasesDuplicateOriginals() async throws {
         let fake = try FakeReaderDaemon(pageCount: 10)
         let vm = ReaderViewModel(client: fake)
         await vm.open(entry: nil, sourcePath: "/tmp/fake-ev-\(UUID().uuidString).cbz", title: "Evict", jobId: nil)
         vm.aiEnhanceOn = true
         vm.showOriginalComparison = false
         vm.pageIndex = 4
-        let img = NSImage(size: NSSize(width: 10, height: 10))
+        let origImg = NSImage(size: NSSize(width: 10, height: 10))
+        let enhImg = NSImage(size: NSSize(width: 20, height: 20))
         for i in 0..<10 {
-            vm.originalImages[i] = img
-            vm.enhancedImages[i] = img
+            vm.originalImages[i] = origImg
+            vm.enhancedImages[i] = enhImg
         }
         vm.evictDistantImages(center: 4, radius: 1)
-        #expect(vm.originalImages[4] != nil)
+        #expect(vm.originalImages[4] == nil)
+        #expect(vm.originalImages[3] == nil)
+        #expect(vm.originalImages[5] == nil)
         #expect(vm.enhancedImages[4] != nil)
         #expect(vm.enhancedImages[3] != nil)
         #expect(vm.enhancedImages[5] != nil)
-        #expect(vm.originalImages[3] == nil)
-        #expect(vm.originalImages[5] == nil)
         #expect(vm.enhancedImages[1] == nil)
         #expect(vm.enhancedImages[7] == nil)
+
+        // Toggling comparison before original finishes decoding falls back to enhanced (no blank flash).
+        vm.showOriginalComparison = true
+        #expect(vm.displayImage(for: 4) === enhImg)
+
+        // While comparing, eviction preserves the visible original; exiting compare drops it immediately.
+        vm.originalImages[4] = origImg
+        vm.evictDistantImages(center: 4, radius: 1)
+        #expect(vm.originalImages[4] === origImg)
+        vm.showOriginalComparison = false
+        #expect(vm.originalImages[4] == nil)
 
         // Default webtoon margin is now 2
         vm.setReadingMode(.webtoon)
         vm.enhancedImages.removeAll()
-        for i in 0..<10 { vm.originalImages[i] = img }
+        for i in 0..<10 { vm.originalImages[i] = origImg }
         vm.webtoonVisibleIndexes = [5]
         vm.evictWebtoonDistantImages()
         for i in 3...7 { #expect(vm.originalImages[i] != nil) }

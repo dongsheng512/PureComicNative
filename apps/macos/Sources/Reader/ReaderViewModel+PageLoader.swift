@@ -109,6 +109,14 @@ extension ReaderViewModel {
         for idx in indexes {
             guard let file = originalFiles[idx] else { continue }
             let needsSize = (pixelSizes[idx] == nil)
+            // Skip decoding original bitmaps superseded by cached AI enhanced pages
+            // unless the user is actively comparing originals.
+            if aiEnhanceOn && !showOriginalComparison && enhancedImages[idx] != nil {
+                if needsSize, let size = ImageIODecoder.readPixelSize(url: URL(fileURLWithPath: file.path)) {
+                    pixelSizes[idx] = size
+                }
+                continue
+            }
             if originalImages[idx] != nil {
                 let decodedAt = decodedOriginalMaxPx[idx] ?? 0
                 let naturalMax = pixelSizes[idx].map { max($0.width, $0.height) } ?? 0
@@ -322,10 +330,10 @@ extension ReaderViewModel {
         decodedOriginalMaxPx = decodedOriginalMaxPx.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
         decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
 
-        // Avoid holding two 4K bitmaps for off-screen pages when AI enhanced bitmap is already cached.
-        // Visible pages keep their original bitmap so hold-C comparison stays instant.
+        // Drop duplicate original bitmaps (including visible pages) once the AI enhanced
+        // bitmap is cached; hold-C comparison reloads visible originals on demand (~15ms).
         if aiEnhanceOn && !showOriginalComparison {
-            for idx in Array(originalImages.keys) where !visSet.contains(idx) && enhancedImages[idx] != nil {
+            for idx in Array(originalImages.keys) where enhancedImages[idx] != nil {
                 originalImages.removeValue(forKey: idx)
                 decodedOriginalMaxPx.removeValue(forKey: idx)
             }
@@ -353,7 +361,7 @@ extension ReaderViewModel {
         decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { keep.contains($0.key) }
 
         if aiEnhanceOn && !showOriginalComparison {
-            for idx in Array(originalImages.keys) where !visSet.contains(idx) && enhancedImages[idx] != nil {
+            for idx in Array(originalImages.keys) where enhancedImages[idx] != nil {
                 originalImages.removeValue(forKey: idx)
                 decodedOriginalMaxPx.removeValue(forKey: idx)
             }
@@ -479,7 +487,9 @@ extension ReaderViewModel {
             totalPages: total,
             coverOffset: coverOffset
         )
-        let neighborDecode = decodeTargets.filter { originalImages[$0] == nil }
+        let neighborDecode = decodeTargets.filter { idx in
+            originalImages[idx] == nil && !(aiEnhanceOn && !showOriginalComparison && enhancedImages[idx] != nil)
+        }
         guard !neededFiles.isEmpty || !neighborDecode.isEmpty else { return }
 
         let gen = sessionGeneration
@@ -506,7 +516,9 @@ extension ReaderViewModel {
             guard !Task.isCancelled,
                   self.sessionGeneration == gen,
                   self.sourcePath == src else { return }
-            let toDecode = decodeTargets.filter { self.originalImages[$0] == nil }
+            let toDecode = decodeTargets.filter { idx in
+                self.originalImages[idx] == nil && !(self.aiEnhanceOn && !self.showOriginalComparison && self.enhancedImages[idx] != nil)
+            }
             if !toDecode.isEmpty {
                 await self.decodePages(toDecode)
             }

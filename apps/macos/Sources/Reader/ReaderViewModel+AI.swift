@@ -197,6 +197,13 @@ extension ReaderViewModel {
             aiGeneration &+= 1
             isEnhancing = false
             enhanceMessage = nil
+            instantPreviewImages.removeAll()
+            let missing = visibleIndexes.filter { originalImages[$0] == nil }
+            if !missing.isEmpty {
+                Task { [weak self] in
+                    await self?.ensurePagesLoaded(missing)
+                }
+            }
             Task { try? await client.cancelReaderEnhance() }
         }
     }
@@ -213,6 +220,12 @@ extension ReaderViewModel {
 
     func handleAiSettingsChanged() {
         clearEnhancedCacheState()
+        let missing = visibleIndexes.filter { originalImages[$0] == nil }
+        if !missing.isEmpty {
+            Task { [weak self] in
+                await self?.ensurePagesLoaded(missing)
+            }
+        }
         guard !isApplyingAiConfig else { return }
         guard aiEnhanceOn, !sourcePath.isEmpty else { return }
         preheatCurrentEngine()
