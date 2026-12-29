@@ -10,14 +10,17 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
     var prepareCalls: [[UInt32]] = []
     var lookupCalls: [[UInt32]] = []
     var enhanceCalls: [[UInt32]] = []
+    var preheatCalls: [EnhanceOptionsDto?] = []
     var cancelCount = 0
     var unloadCount = 0
     var touchCalls: [(String, UInt32?)] = []
     var delayBySourceNs: [String: UInt64] = [:]
+    var customEngines: [EngineInfo]?
 
-    init(pageCount: Int = 10, delayBySourceNs: [String: UInt64] = [:]) throws {
+    init(pageCount: Int = 10, delayBySourceNs: [String: UInt64] = [:], customEngines: [EngineInfo]? = nil) throws {
         self.pageCount = pageCount
         self.delayBySourceNs = delayBySourceNs
+        self.customEngines = customEngines
         self.tempDir = FileManager.default.temporaryDirectory
             .appendingPathComponent("purecomic-reader-vm-test-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
@@ -54,7 +57,8 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
     }
 
     func listEngines() async throws -> [EngineInfo] {
-        [
+        if let customEngines { return customEngines }
+        return [
             EngineInfo(
                 id: "realcugan-coreml",
                 label: "Real-CUGAN Core ML",
@@ -137,7 +141,9 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
         cancelCount += 1
     }
 
-    func preheatReaderEngine(options: EnhanceOptionsDto?) async throws {}
+    func preheatReaderEngine(options: EnhanceOptionsDto?) async throws {
+        preheatCalls.append(options)
+    }
 
     func unloadReaderModels() async throws {
         unloadCount += 1
@@ -152,7 +158,7 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
     }
 }
 
-@Suite("ReaderViewModel Tests")
+@Suite("ReaderViewModel Tests", .serialized)
 @MainActor
 struct ReaderViewModelTests {
     private func waitUntil(
@@ -364,6 +370,17 @@ struct ReaderViewModelTests {
 
     @Test("applyAiConfig updates APISR 2x/4x scale and clamps when switching to 2x-only engine")
     func applyAiConfigScaleAndClamping() async throws {
+        let prevEngine = UserDefaults.standard.string(forKey: "comic.reader.engine")
+        let prevScale = UserDefaults.standard.object(forKey: "comic.enhanceScale")
+        let prevNoise = UserDefaults.standard.object(forKey: "comic.enhanceNoise")
+        defer {
+            if let prevEngine { UserDefaults.standard.set(prevEngine, forKey: "comic.reader.engine") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.reader.engine") }
+            if let prevScale { UserDefaults.standard.set(prevScale, forKey: "comic.enhanceScale") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.enhanceScale") }
+            if let prevNoise { UserDefaults.standard.set(prevNoise, forKey: "comic.enhanceNoise") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.enhanceNoise") }
+        }
         let fake = try FakeReaderDaemon(pageCount: 4)
         let vm = ReaderViewModel(client: fake)
         vm.aiEnhanceOn = false
@@ -385,5 +402,106 @@ struct ReaderViewModelTests {
         #expect(vm.enhanceScale == 2)
         #expect(vm.currentEnhanceOptions().scale == 2)
         #expect(vm.currentEnhanceOptions().noiseLevel == nil)
+    }
+
+    @Test("BookReaderPref decodes legacy JSON cleanly and preserves new per-book AI fields")
+    func bookReaderPrefLegacyAndNewJson() throws {
+        let legacyJson = #"{"pageIndex":12,"spread":"double","direction":"rtl","fit":"smart","coverOffset":true}"#
+        let legacy = try JSONDecoder().decode(BookReaderPref.self, from: Data(legacyJson.utf8))
+        #expect(legacy.pageIndex == 12)
+        #expect(legacy.spread == .double)
+        #expect(legacy.direction == .rtl)
+        #expect(legacy.fit == .smart)
+        #expect(legacy.coverOffset == true)
+        #expect(legacy.aiEngineId == nil)
+        #expect(legacy.aiScale == nil)
+        #expect(legacy.aiNoise == nil)
+
+        let full = BookReaderPref(
+            pageIndex: 5,
+            spread: .single,
+            direction: .ltr,
+            fit: .screen,
+            view: .page,
+            coverOffset: false,
+            aiEngineId: "mangajanai-coreml",
+            aiScale: 2,
+            aiNoise: 0
+        )
+        let encoded = try JSONEncoder().encode(full)
+        let decoded = try JSONDecoder().decode(BookReaderPref.self, from: encoded)
+        #expect(decoded == full)
+    }
+
+    @Test("Opening books restores per-book AI config without clobbering global default")
+    func perBookAiConfigRestorationAndGlobalDefault() async throws {
+        let prevEngine = UserDefaults.standard.string(forKey: "comic.reader.engine")
+        let prevScale = UserDefaults.standard.object(forKey: "comic.enhanceScale")
+        let prevNoise = UserDefaults.standard.object(forKey: "comic.enhanceNoise")
+        let prevAiOn = UserDefaults.standard.object(forKey: "comic.reader.aiOn")
+        defer {
+            if let prevEngine { UserDefaults.standard.set(prevEngine, forKey: "comic.reader.engine") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.reader.engine") }
+            if let prevScale { UserDefaults.standard.set(prevScale, forKey: "comic.enhanceScale") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.enhanceScale") }
+            if let prevNoise { UserDefaults.standard.set(prevNoise, forKey: "comic.enhanceNoise") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.enhanceNoise") }
+            if let prevAiOn { UserDefaults.standard.set(prevAiOn, forKey: "comic.reader.aiOn") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.reader.aiOn") }
+        }
+
+        let engines = [
+            EngineInfo(id: "apisr-coreml", label: "APISR", available: true, detail: "", scales: [2, 4], models: []),
+            EngineInfo(id: "mangajanai-coreml", label: "MangaJaNai", available: true, detail: "", scales: [2], models: []),
+            EngineInfo(id: "realcugan-coreml", label: "Real-CUGAN", available: true, detail: "", scales: [2], models: [
+                EngineModelInfo(id: "n0", label: "保守"),
+                EngineModelInfo(id: "n2", label: "标准")
+            ]),
+        ]
+        let fake = try FakeReaderDaemon(pageCount: 4, customEngines: engines)
+        let bookA = "/tmp/per-book-a-\(UUID().uuidString).cbz"
+        let bookB = "/tmp/per-book-b-\(UUID().uuidString).cbz"
+
+        // Save global default as APISR 4x, and Book A as MangaJaNai 2x (via legacy alias)
+        ReaderPrefsStore.saveEngineId("apisr-coreml")
+        ReaderPrefsStore.saveEnhanceScale(4)
+        ReaderPrefsStore.saveEnhanceNoise(0)
+        ReaderPrefsStore.saveBookPref(
+            BookReaderPref(pageIndex: 0, aiEngineId: "manga-janai", aiScale: 2, aiNoise: 0),
+            source: bookA
+        )
+
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+
+        // Book A should restore its per-book config and NOT overwrite global APISR 4x
+        await vm.open(entry: nil, sourcePath: bookA, title: "Book A", jobId: nil)
+        #expect(vm.selectedEngineId == "mangajanai-coreml")
+        #expect(vm.enhanceScale == 2)
+        #expect(ReaderPrefsStore.loadEngineId() == "apisr-coreml")
+        #expect(ReaderPrefsStore.loadEnhanceScale() == 4)
+
+        // Turning a page on Book A must preserve Book A's saved AI config
+        vm.goToPage(2)
+        let savedAAfterTurn = ReaderPrefsStore.loadBookPref(source: bookA)
+        #expect(savedAAfterTurn.aiEngineId == "mangajanai-coreml")
+        #expect(savedAAfterTurn.aiScale == 2)
+
+        // Book B has no per-book AI config so it must inherit global APISR 4x
+        await vm.open(entry: nil, sourcePath: bookB, title: "Book B", jobId: nil)
+        #expect(vm.selectedEngineId == "apisr-coreml")
+        #expect(vm.enhanceScale == 4)
+
+        // Applying config in Book B updates both Book B and global default, and triggers preheat when AI is on
+        vm.aiEnhanceOn = true
+        vm.applyAiConfig(engineId: "realcugan-coreml", scale: 2, noise: 2, enableIfOff: false)
+        let preheated = try await waitUntil {
+            await fake.preheatCalls.contains { $0?.engine == "realcugan-coreml" && $0?.noiseLevel == 2 }
+        }
+        #expect(preheated)
+        #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiEngineId == "realcugan-coreml")
+        #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiNoise == 2)
+        #expect(ReaderPrefsStore.loadEngineId() == "realcugan-coreml")
+        #expect(ReaderPrefsStore.loadEnhanceNoise() == 2)
     }
 }

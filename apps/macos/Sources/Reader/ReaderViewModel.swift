@@ -55,7 +55,9 @@ public final class ReaderViewModel {
     public var engines: [EngineInfo] = []
     public var selectedEngineId: String {
         didSet {
-            ReaderPrefsStore.saveEngineId(selectedEngineId)
+            if !isRestoringBookAiPref {
+                ReaderPrefsStore.saveEngineId(selectedEngineId)
+            }
             handleAiSettingsChanged()
         }
     }
@@ -67,16 +69,21 @@ public final class ReaderViewModel {
     }
     public var enhanceScale: Int {
         didSet {
-            ReaderPrefsStore.saveEnhanceScale(enhanceScale)
+            if !isRestoringBookAiPref {
+                ReaderPrefsStore.saveEnhanceScale(enhanceScale)
+            }
             handleAiSettingsChanged()
         }
     }
     public var enhanceNoise: Int {
         didSet {
-            ReaderPrefsStore.saveEnhanceNoise(enhanceNoise)
+            if !isRestoringBookAiPref {
+                ReaderPrefsStore.saveEnhanceNoise(enhanceNoise)
+            }
             handleAiSettingsChanged()
         }
     }
+    public var detectedContentKind: BookContentKind = .unknown
     public var showOriginalComparison: Bool = false
     public var isEnhancing: Bool = false
     public var enhanceMessage: String?
@@ -111,6 +118,13 @@ public final class ReaderViewModel {
     var inFlightAiPages: Set<Int> = []
     var inFlightAiSignature: String = ""
     var needsAiResyncAfterInFlight = false
+    var isRestoringBookAiPref = false
+    var isApplyingAiConfig = false
+    var bookAiEngineId: String?
+    var bookAiScale: Int?
+    var bookAiNoise: Int?
+    var contentClassifyTask: Task<Void, Never>?
+    var classifiedSamplePaths: [String] = []
 
     public init(client: any ReaderDaemonServing) {
         self.client = client
@@ -251,6 +265,10 @@ public final class ReaderViewModel {
         thumbnailBatchTask?.cancel()
         thumbnailBatchTask = nil
         pendingThumbnailIndexes.removeAll()
+        contentClassifyTask?.cancel()
+        contentClassifyTask = nil
+        classifiedSamplePaths.removeAll()
+        self.detectedContentKind = .unknown
         inFlightAiPages.removeAll()
         inFlightAiSignature = ""
         needsAiResyncAfterInFlight = false
@@ -270,6 +288,9 @@ public final class ReaderViewModel {
         self.zoomScale = 1.0
         self.isChromeHidden = false
         self.showOriginalComparison = false
+        self.bookAiEngineId = savedPref.aiEngineId.map { EngineCatalog.normalizeEngineId($0) }
+        self.bookAiScale = savedPref.aiScale
+        self.bookAiNoise = savedPref.aiNoise
 
         let initialPage = entry.map { Int($0.lastReadPage) } ?? savedPref.pageIndex
         self.originalFiles.removeAll()
@@ -295,6 +316,7 @@ public final class ReaderViewModel {
             await loadEngines()
             guard sessionGeneration == sessionGen else { return }
         }
+        restoreBookOrGlobalAiPref(from: savedPref)
 
         do {
             let state = try await client.getReaderState(source: sourcePath, jobId: jobId)
@@ -542,6 +564,10 @@ public final class ReaderViewModel {
         thumbnailBatchTask?.cancel()
         thumbnailBatchTask = nil
         pendingThumbnailIndexes.removeAll()
+        contentClassifyTask?.cancel()
+        contentClassifyTask = nil
+        classifiedSamplePaths.removeAll()
+        detectedContentKind = .unknown
         let closingSource = sourcePath
         let closingPage = UInt32(max(0, pageIndex))
         let touchNeeded = shouldTouchLibrary && !closingSource.isEmpty

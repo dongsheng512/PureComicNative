@@ -34,6 +34,7 @@ extension ReaderRootView {
         let activeSummary = vm.selectedProfile.scales.count > 1
             ? "\(vm.selectedProfile.displayName) \(vm.enhanceScale)×"
             : vm.selectedProfile.displayName
+        let recommendation = contentRecommendation(draftEngineId: draftEngineId)
 
         return VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
@@ -52,6 +53,33 @@ extension ReaderRootView {
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
+            }
+
+            if let rec = recommendation {
+                HStack(spacing: 6) {
+                    Image(systemName: "sparkles")
+                        .font(.caption)
+                        .foregroundStyle(Color.accentColor)
+                    Text(rec.message)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Button("切换") {
+                        let targetProfile = EngineCatalog.profile(id: rec.targetEngineId, in: vm.engines)
+                        draftEngineId = rec.targetEngineId
+                        draftScale = Int(targetProfile.clampedScale(UInt8(rec.targetScale)))
+                        if let clampedNoise = targetProfile.clampedNoise(Int8(draftNoise)) {
+                            draftNoise = Int(clampedNoise)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                    .controlSize(.mini)
+                }
+                .padding(.horizontal, 8)
+                .padding(.vertical, 5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             }
 
             VStack(alignment: .leading, spacing: 6) {
@@ -143,19 +171,11 @@ extension ReaderRootView {
                 }
             }
 
-            VStack(alignment: .leading, spacing: 4) {
-                HStack {
+            if draftProfile.supportsNoise {
+                VStack(alignment: .leading, spacing: 4) {
                     Text("降噪等级")
                         .font(.caption)
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    if !draftProfile.supportsNoise {
-                        Text("该模型无独立降噪档位")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                if draftProfile.supportsNoise {
                     Picker("降噪", selection: $draftNoise) {
                         ForEach(draftProfile.noiseOptions) { opt in
                             Text(opt.shortLabel).tag(Int(opt.level))
@@ -163,17 +183,6 @@ extension ReaderRootView {
                     }
                     .labelsHidden()
                     .pickerStyle(.segmented)
-                } else {
-                    Picker("降噪", selection: .constant(0)) {
-                        Text("保守").tag(0)
-                        Text("轻度").tag(1)
-                        Text("标准").tag(2)
-                        Text("强力").tag(3)
-                    }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .disabled(true)
-                    .opacity(0.42)
                 }
             }
 
@@ -264,5 +273,38 @@ extension ReaderRootView {
         }
         .padding(16)
         .frame(width: 320)
+    }
+
+    private struct AiContentRecommendation {
+        let targetEngineId: String
+        let targetScale: Int
+        let message: String
+    }
+
+    private func contentRecommendation(draftEngineId: String) -> AiContentRecommendation? {
+        switch vm.detectedContentKind {
+        case .monochrome:
+            guard draftEngineId != "mangajanai-coreml",
+                  vm.engineProfiles.contains(where: { $0.id == "mangajanai-coreml" && $0.available }) else {
+                return nil
+            }
+            return AiContentRecommendation(
+                targetEngineId: "mangajanai-coreml",
+                targetScale: 2,
+                message: "检测到黑白漫画 · 推荐 MangaJaNai"
+            )
+        case .color:
+            guard draftEngineId == "mangajanai-coreml",
+                  vm.engineProfiles.contains(where: { $0.id == "apisr-coreml" && $0.available }) else {
+                return nil
+            }
+            return AiContentRecommendation(
+                targetEngineId: "apisr-coreml",
+                targetScale: 2,
+                message: "检测到彩漫 · 推荐 APISR 2×"
+            )
+        case .unknown:
+            return nil
+        }
     }
 }
