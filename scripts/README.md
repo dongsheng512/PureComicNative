@@ -35,6 +35,30 @@ Pin：`third_party/realesrgan-coreml.pin.json`（下载后强制 sha256 校验�
 
 Pin：`third_party/animevideo-coreml.pin.json`。`.mlpackage` / `.mlmodelc` 不入库。
 
+## 新一代 Core ML 模型拉取（可选，按需下载）
+
+### `fetch-nextgen-coreml.sh`
+
+下载 PyTorch 权重并通过 `scripts/convert-nextgen-coreml.py`（`spandrel` + `coremltools`，固定 `512×512` FP16 I/O `mlprogram`、`macOS14+`）转换与预编译 `.mlmodelc`，包含 `256×256` replicate-pad FP16 vs FP32 内部区域 PSNR 校验。需要 `uv` 与 Xcode Command Line Tools（`xcrun coremlcompiler`）。
+
+```bash
+# 下载并转换全部 3 个新模型
+./scripts/fetch-nextgen-coreml.sh
+
+# 按需单个下载
+./scripts/fetch-nextgen-coreml.sh span
+./scripts/fetch-nextgen-coreml.sh apisr
+./scripts/fetch-nextgen-coreml.sh mangajanai
+```
+
+| 参数 | 输出目录 | 定位与特点 | 上游许可 |
+| --- | --- | --- | --- |
+| `span` | `third_party/span-coreml/2x_HFA2kSPAN.{mlpackage,mlmodelc}` | **SPAN 2×** 极速保真，轻量 ANE 友好，亚秒出图 | `CC-BY-4.0` |
+| `apisr` | `third_party/apisr-coreml/{2x,4x}_APISR_RRDB.{mlpackage,mlmodelc}` | **APISR 2×/4×** 彩漫精修，线条锐利无油画感（来自 `v0.1.0` / `v0.2.0`） | `MIT-NC-1.0` |
+| `mangajanai` | `third_party/mangajanai-coreml/2x_MangaJaNai_1600p.{mlpackage,mlmodelc}` | **MangaJaNai 2×** 黑白网点专精（仅从 V1 ModelsOnly zip 提取 1600p 权重并自动清理 zip） | `CC-BY-NC-4.0` |
+
+> **许可提醒**：上述模型权重仅用于**个人学习与非商用场景**，请按需本地下载转换，切勿随仓库或商用产物再分发（尤其是 `APISR` 的 `MIT-NC-1.0` 与 `MangaJaNai` 的 `CC-BY-NC-4.0`）。权重缓存位于 `third_party/.cache/nextgen-coreml/`，打包脚本 `package-macos-native.sh` 会自动检测并带上已存在的 `.mlmodelc`（回退 `.mlpackage`）。
+
 ## 开发与打包
 
 ```bash

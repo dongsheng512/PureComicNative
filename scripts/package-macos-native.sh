@@ -67,6 +67,35 @@ for model_dir in realcugan-coreml realesrgan-coreml animevideo-coreml; do
   cp -R "$TP/$model_dir/." "$RES_TP/$model_dir/"
 done
 
+for model_dir in span-coreml apisr-coreml mangajanai-coreml; do
+  src_dir="$TP/$model_dir"
+  if [[ ! -d "$src_dir" ]]; then
+    continue
+  fi
+  copied=()
+  while IFS= read -r -d '' entry; do
+    name="$(basename "$entry")"
+    if [[ "$name" == *.mlmodelc ]]; then
+      mkdir -p "$RES_TP/$model_dir"
+      cp -R "$entry" "$RES_TP/$model_dir/$name"
+      copied+=("$name")
+    elif [[ "$name" == *.mlpackage ]]; then
+      stem="${name%.mlpackage}"
+      if [[ -d "$src_dir/${stem}.mlmodelc" ]]; then
+        continue
+      fi
+      mkdir -p "$RES_TP/$model_dir"
+      cp -R "$entry" "$RES_TP/$model_dir/$name"
+      copied+=("$name")
+    fi
+  done < <(find "$src_dir" -mindepth 1 -maxdepth 1 \( -name '*.mlmodelc' -o -name '*.mlpackage' \) -print0 | sort -z)
+  if (( ${#copied[@]} > 0 )); then
+    echo "    + 可选模型 $model_dir: ${copied[*]}"
+  else
+    echo "    - 跳过可选模型 $model_dir (未检测到 .mlmodelc / .mlpackage)"
+  fi
+done
+
 cat > "$CONTENTS_DIR/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
