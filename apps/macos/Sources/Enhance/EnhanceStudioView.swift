@@ -4,11 +4,13 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 public struct EnhanceStudioView: View {
+    @Environment(\.colorScheme) private var systemColorScheme
     @Bindable var vm: EnhanceViewModel
     private let topBarInset: CGFloat
 
     @State private var showAdvancedExport = false
     @State private var isDropTargeted = false
+    @State private var isStageDropTargeted = false
     @State private var previewZoom: CGFloat = 1.0
 
     public init(vm: EnhanceViewModel, topBarInset: CGFloat = 0) {
@@ -16,14 +18,26 @@ public struct EnhanceStudioView: View {
         self.topBarInset = topBarInset
     }
 
+    private var contentTopPadding: CGFloat {
+        max(0, topBarInset - 4)
+    }
+
     public var body: some View {
-        HSplitView {
+        HStack(spacing: 16) {
             leftConfigColumn
-                .frame(minWidth: 330, idealWidth: 360, maxWidth: 420)
+                .frame(width: 332)
+                .padding(.leading, 16)
+                .padding(.top, contentTopPadding)
+                .padding(.bottom, 16)
 
             rightPreviewStage
-                .frame(minWidth: 420)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.top, contentTopPadding)
+                .padding(.trailing, 16)
+                .padding(.bottom, 16)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: .windowBackgroundColor))
         .task {
             await vm.loadInitialStudioData()
         }
@@ -33,63 +47,72 @@ public struct EnhanceStudioView: View {
 
     private var leftConfigColumn: some View {
         VStack(spacing: 0) {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
+            ScrollView(.vertical, showsIndicators: false) {
+                VStack(alignment: .leading, spacing: 12) {
                     sourceBookCard
                     coreParamsCard
                     advancedExportCard
                 }
-                .padding(.top, topBarInset + 10)
-                .padding(.horizontal, 16)
-                .padding(.bottom, 16)
+                .padding(.bottom, 12)
             }
 
             Divider()
 
             stickyBottomFooter
         }
-        .background(Color(nsColor: .windowBackgroundColor))
     }
 
+    @ViewBuilder
     private var sourceBookCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if vm.sourcePath.isEmpty {
-                Button {
-                    Task { await vm.pickSource() }
-                } label: {
-                    VStack(spacing: 8) {
-                        Image(systemName: "doc.badge.plus")
-                            .font(.title2)
-                            .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
-                        Text("拖入漫画文件或目录，或点击选择")
-                            .font(.callout.weight(.medium))
-                        Text("支持 CBZ / CBR / CB7 / PDF / EPUB / MOBI / 文件夹（多选自动排队）")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                            .multilineTextAlignment(.center)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 20)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .strokeBorder(
-                                isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.3),
-                                style: StrokeStyle(lineWidth: 1.5, dash: [6])
-                            )
-                            .background(
-                                isDropTargeted ? Color.accentColor.opacity(0.08) : Color.secondary.opacity(0.04),
-                                in: RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            )
-                    )
+        if vm.sourcePath.isEmpty {
+            Button {
+                Task { await vm.pickSource() }
+            } label: {
+                VStack(spacing: 8) {
+                    Image(systemName: "doc.badge.plus")
+                        .font(.title2)
+                        .foregroundStyle(isDropTargeted ? Color.accentColor : .secondary)
+                    Text("拖入漫画文件或目录，或点击选择")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.primary)
+                    Text("支持 CBZ / CBR / CB7 / PDF / EPUB / MOBI / 文件夹\n多选自动排队")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
                 }
-                .buttonStyle(.plain)
-            } else {
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 20)
+                .padding(.horizontal, 14)
+                .background(
+                    isDropTargeted
+                        ? Color.accentColor.opacity(0.08)
+                        : Color(nsColor: .controlBackgroundColor),
+                    in: RoundedRectangle(cornerRadius: 12, style: .continuous)
+                )
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(
+                            isDropTargeted ? Color.accentColor : Color.secondary.opacity(0.28),
+                            style: StrokeStyle(lineWidth: isDropTargeted ? 1.8 : 1.25, dash: [6])
+                        )
+                )
+                .contentShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            }
+            .buttonStyle(.plain)
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                vm.handleSourceDrop(providers: providers)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 10) {
                 HStack(spacing: 10) {
                     Image(systemName: "book.closed.fill")
-                        .font(.title2)
+                        .font(.title3)
                         .foregroundStyle(Color.accentColor)
-                        .frame(width: 38, height: 38)
-                        .background(Color.accentColor.opacity(0.12), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                        .frame(width: 36, height: 36)
+                        .background(
+                            Color.accentColor.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        )
 
                     VStack(alignment: .leading, spacing: 3) {
                         Text(URL(fileURLWithPath: vm.sourcePath).lastPathComponent)
@@ -101,7 +124,7 @@ public struct EnhanceStudioView: View {
                             if let val = vm.validation {
                                 StatusPill(text: "\(val.kind.uppercased()) · \(val.pageCount) 页", tint: .accentColor)
                             }
-                            Text(URL(fileURLWithPath: vm.sourcePath).deletingLastPathComponent().path)
+                            Text(URL(fileURLWithPath: vm.sourcePath).deletingLastPathComponent().lastPathComponent)
                                 .font(.caption2)
                                 .foregroundStyle(.secondary)
                                 .lineLimit(1)
@@ -109,19 +132,21 @@ public struct EnhanceStudioView: View {
                         }
                     }
 
-                    Spacer()
+                    Spacer(minLength: 4)
+                }
 
-                    HStack(spacing: 6) {
-                        Button("批量排队…") {
-                            Task { await vm.pickMultipleAndEnqueue() }
-                        }
-                        .controlSize(.small)
-
-                        Button("更换") {
-                            Task { await vm.pickSource() }
-                        }
-                        .controlSize(.small)
+                HStack(spacing: 8) {
+                    Button("更换") {
+                        Task { await vm.pickSource() }
                     }
+                    .controlSize(.small)
+
+                    Button("批量排队…") {
+                        Task { await vm.pickMultipleAndEnqueue() }
+                    }
+                    .controlSize(.small)
+
+                    Spacer()
                 }
 
                 if let hint = vm.resumeHint {
@@ -137,15 +162,18 @@ public struct EnhanceStudioView: View {
                     .background(Color.accentColor.opacity(0.1), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 }
             }
-        }
-        .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(isDropTargeted ? Color.accentColor : Color.primary.opacity(0.07), lineWidth: isDropTargeted ? 2 : 1)
-        )
-        .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
-            vm.handleSourceDrop(providers: providers)
+            .padding(12)
+            .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay(
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(
+                        isDropTargeted ? Color.accentColor : Color.primary.opacity(0.07),
+                        lineWidth: isDropTargeted ? 2 : 1
+                    )
+            )
+            .onDrop(of: [.fileURL], isTargeted: $isDropTargeted) { providers in
+                vm.handleSourceDrop(providers: providers)
+            }
         }
     }
 
@@ -169,7 +197,15 @@ public struct EnhanceStudioView: View {
                                 vm.selectEngine(eng.id)
                             }
                         } label: {
-                            HStack(spacing: 10) {
+                            HStack(spacing: 9) {
+                                Image(systemName: isSelected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 14, weight: .medium))
+                                    .foregroundStyle(
+                                        isSelected
+                                            ? AnyShapeStyle(Color.accentColor)
+                                            : AnyShapeStyle(.tertiary)
+                                    )
+
                                 VStack(alignment: .leading, spacing: 2) {
                                     HStack(spacing: 6) {
                                         Text(eng.displayName)
@@ -197,24 +233,24 @@ public struct EnhanceStudioView: View {
                                         .lineLimit(1)
                                 }
 
-                                Spacer()
+                                Spacer(minLength: 4)
 
-                                Text("\(eng.scalesLabel) · Core ML")
+                                Text(eng.scalesLabel)
                                     .font(.caption2.monospacedDigit().weight(.medium))
                                     .foregroundStyle(isSelected ? Color.accentColor : .secondary)
                             }
                             .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
+                            .padding(.vertical, 7)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                isSelected ? Color.accentColor.opacity(0.11) : Color.primary.opacity(0.03),
+                                isSelected ? Color.accentColor.opacity(0.10) : Color.primary.opacity(0.025),
                                 in: RoundedRectangle(cornerRadius: 8, style: .continuous)
                             )
                             .overlay(
                                 RoundedRectangle(cornerRadius: 8, style: .continuous)
                                     .strokeBorder(
-                                        isSelected ? Color.accentColor : Color.primary.opacity(0.08),
-                                        lineWidth: isSelected ? 1.5 : 0.75
+                                        isSelected ? Color.accentColor : Color.primary.opacity(0.07),
+                                        lineWidth: isSelected ? 1.4 : 0.75
                                     )
                             )
                             .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
@@ -257,7 +293,7 @@ public struct EnhanceStudioView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
-                    .frame(width: 140)
+                    .frame(width: 132)
                     .onChange(of: vm.scale) { _, _ in
                         vm.scheduleEstimateRefresh()
                     }
@@ -277,6 +313,7 @@ public struct EnhanceStudioView: View {
                     }
                     .pickerStyle(.segmented)
                     .labelsHidden()
+                    .frame(maxWidth: .infinity)
                 }
             }
 
@@ -294,15 +331,16 @@ public struct EnhanceStudioView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                .frame(maxWidth: .infinity)
                 Text(presetSummaryText(for: vm.preset))
                     .font(.caption2)
                     .foregroundStyle(.secondary)
             }
         }
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
         )
     }
@@ -404,15 +442,15 @@ public struct EnhanceStudioView: View {
         }
         .font(.subheadline.weight(.medium))
         .padding(12)
-        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(Color(nsColor: .controlBackgroundColor), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .strokeBorder(Color.primary.opacity(0.07), lineWidth: 1)
         )
     }
 
     private var stickyBottomFooter: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 8) {
             if let est = vm.diskEstimate {
                 HStack(spacing: 8) {
                     Text("导出约 \(EnhanceFormatters.formatBytes(est.outputBytes))")
@@ -430,12 +468,17 @@ public struct EnhanceStudioView: View {
                         .font(.caption)
                         .foregroundStyle(.red)
                 }
+            } else if vm.sourcePath.isEmpty {
+                Text("选择或拖入漫画后即可预估体积并开始增强")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .center)
             }
 
             Button {
                 Task { await vm.submitJob() }
             } label: {
-                HStack {
+                HStack(spacing: 6) {
                     Spacer()
                     if vm.isSubmitting {
                         ProgressView().controlSize(.small)
@@ -444,21 +487,29 @@ public struct EnhanceStudioView: View {
                         .fontWeight(.semibold)
                     Spacer()
                 }
-                .padding(.vertical, 4)
+                .padding(.vertical, 3)
             }
             .buttonStyle(.borderedProminent)
+            .buttonBorderShape(.roundedRectangle(radius: 10))
             .controlSize(.large)
             .disabled(vm.sourcePath.isEmpty || vm.isSubmitting)
         }
-        .padding(16)
-        .background(.regularMaterial)
+        .padding(.top, 12)
     }
 
-    // MARK: - Right R1 Comparison Stage
+    // MARK: - Right Comparison Stage (Inset Rounded Card)
 
     private var rightPreviewStage: some View {
-        ZStack {
-            Color(nsColor: NSColor(srgbRed: 0.10, green: 0.10, blue: 0.11, alpha: 1))
+        let hasComparison = (vm.beforeImage != nil && vm.afterImage != nil)
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+
+        return ZStack {
+            if hasComparison {
+                Color(nsColor: NSColor(srgbRed: 0.10, green: 0.10, blue: 0.115, alpha: 1))
+            } else {
+                Color(nsColor: .controlBackgroundColor)
+                    .overlay(isStageDropTargeted ? Color.accentColor.opacity(0.08) : Color.clear)
+            }
 
             if let before = vm.beforeImage, let after = vm.afterImage {
                 BeforeAfterCompareView(
@@ -466,34 +517,45 @@ public struct EnhanceStudioView: View {
                     afterImage: after,
                     zoomScale: previewZoom
                 )
-                .padding(.top, topBarInset + 36)
-                .padding(.bottom, 74)
+                .padding(.top, 46)
+                .padding(.bottom, 68)
                 .padding(.horizontal, 16)
+            } else if vm.sourcePath.isEmpty {
+                ContentUnavailableView {
+                    Label("单页画质对比预览", systemImage: "rectangle.split.2x1")
+                } description: {
+                    Text("拖入或选择一本漫画，即可拖动中线对比原图与 AI 超分细节")
+                } actions: {
+                    Button("选择漫画…") {
+                        Task { await vm.pickSource() }
+                    }
+                    .buttonStyle(.bordered)
+                }
             } else {
                 ContentUnavailableView {
-                    Label("R1 单页效果对比舞台", systemImage: "rectangle.split.2x1")
-                        .foregroundStyle(.white)
+                    Label("单页画质对比预览", systemImage: "rectangle.split.2x1")
                 } description: {
-                    Text(
-                        vm.sourcePath.isEmpty
-                            ? "请先在左侧选择或拖入一本漫画"
-                            : "点击下方「生成对比预览」，拖动中线实时对比原图与 Core ML 增强画质"
-                    )
-                    .foregroundStyle(.white.opacity(0.68))
+                    Text("点击生成第 \(vm.previewPageNumber) 页预览，拖动中线实时对比原图与超分画质")
                 } actions: {
-                    if !vm.sourcePath.isEmpty {
-                        Button("生成第 \(vm.previewPageNumber) 页对比预览") {
-                            Task { await vm.generatePreview() }
+                    Button {
+                        Task { await vm.generatePreview() }
+                    } label: {
+                        HStack(spacing: 6) {
+                            if vm.isPreviewing {
+                                ProgressView().controlSize(.small)
+                            } else {
+                                Image(systemName: "sparkles")
+                            }
+                            Text(vm.isPreviewing ? "推理中..." : "生成对比预览")
                         }
-                        .buttonStyle(.borderedProminent)
-                        .disabled(vm.isPreviewing)
                     }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(vm.isPreviewing)
                 }
-                .padding(.top, topBarInset)
             }
 
-            // Top-center resolution capsule
-            if let res = vm.previewResult {
+            // Top-center resolution capsule (only when comparison is shown)
+            if hasComparison, let res = vm.previewResult {
                 VStack {
                     AdaptiveGlassContainer(spacing: 0) {
                         Text("\(res.widthBefore)×\(res.heightBefore) → \(res.widthAfter)×\(res.heightAfter) · \(res.engine)")
@@ -508,124 +570,144 @@ public struct EnhanceStudioView: View {
                             .adaptiveGlassFallbackShadow(color: .black.opacity(0.28), radius: 10, y: 3)
                             .foregroundStyle(.white)
                     }
-                    .padding(.top, topBarInset + 8)
+                    .padding(.top, 12)
                     Spacer()
                 }
             }
 
-            // Bottom floating Liquid Glass control bar
-            VStack {
-                Spacer()
-                AdaptiveGlassContainer(spacing: 10) {
-                    HStack(spacing: 12) {
-                        if let maxPages = vm.validation?.pageCount, maxPages > 0 {
-                            HStack(spacing: 6) {
-                                Button {
-                                    if vm.previewPageNumber > 1 {
-                                        vm.previewPageNumber -= 1
-                                    }
-                                } label: {
-                                    Image(systemName: "chevron.left")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .frame(width: 26, height: 26)
-                                        .contentShape(Circle())
-                                        .hoverCapsuleHighlight()
-                                }
-                                .buttonStyle(.plain)
-                                .opacity(vm.previewPageNumber <= 1 ? 0.35 : 1)
-                                .disabled(vm.previewPageNumber <= 1)
+            // Bottom floating control bar (hidden when no source is selected)
+            if !vm.sourcePath.isEmpty {
+                VStack {
+                    Spacer()
+                    previewControlBar(onDarkStage: hasComparison)
+                        .padding(.bottom, 16)
+                }
+            }
+        }
+        .clipShape(shape)
+        .overlay(
+            shape.strokeBorder(
+                isStageDropTargeted ? Color.accentColor : Color.primary.opacity(hasComparison ? 0.14 : 0.08),
+                lineWidth: isStageDropTargeted ? 2 : 1
+            )
+        )
+        .environment(\.colorScheme, hasComparison ? .dark : systemColorScheme)
+        .onDrop(of: [.fileURL], isTargeted: $isStageDropTargeted) { providers in
+            vm.handleSourceDrop(providers: providers)
+        }
+    }
 
-                                Text("第 \(vm.previewPageNumber) / \(maxPages) 页")
-                                    .font(.caption.monospacedDigit())
-                                    .frame(minWidth: 74)
+    private func previewControlBar(onDarkStage: Bool) -> some View {
+        let fg: Color = onDarkStage ? .white : .primary
+        let tint: Color = onDarkStage ? Color.black.opacity(0.52) : Color.white.opacity(0.55)
+        let strokeColor: Color = onDarkStage ? Color.white.opacity(0.14) : Color.primary.opacity(0.10)
 
-                                Button {
-                                    if vm.previewPageNumber < Int(maxPages) {
-                                        vm.previewPageNumber += 1
-                                    }
-                                } label: {
-                                    Image(systemName: "chevron.right")
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .frame(width: 26, height: 26)
-                                        .contentShape(Circle())
-                                        .hoverCapsuleHighlight()
-                                }
-                                .buttonStyle(.plain)
-                                .opacity(vm.previewPageNumber >= Int(maxPages) ? 0.35 : 1)
-                                .disabled(vm.previewPageNumber >= Int(maxPages))
+        return AdaptiveGlassContainer(spacing: 10) {
+            HStack(spacing: 12) {
+                if let maxPages = vm.validation?.pageCount, maxPages > 0 {
+                    HStack(spacing: 6) {
+                        Button {
+                            if vm.previewPageNumber > 1 {
+                                vm.previewPageNumber -= 1
                             }
-
-                            Divider()
-                                .frame(height: 16)
+                        } label: {
+                            Image(systemName: "chevron.left")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 26, height: 26)
+                                .contentShape(Circle())
+                                .hoverCapsuleHighlight()
                         }
+                        .buttonStyle(.plain)
+                        .opacity(vm.previewPageNumber <= 1 ? 0.35 : 1)
+                        .disabled(vm.previewPageNumber <= 1)
 
-                        if vm.beforeImage != nil {
-                            Button {
-                                withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
-                                    if previewZoom < 1.5 {
-                                        previewZoom = 2.0
-                                    } else if previewZoom < 2.5 {
-                                        previewZoom = 3.0
-                                    } else {
-                                        previewZoom = 1.0
-                                    }
-                                }
-                            } label: {
-                                let labelText = previewZoom > 2.5 ? "3× 微距" : (previewZoom > 1.2 ? "2× 细节" : "1× 适应")
-                                Label(labelText, systemImage: "magnifyingglass")
-                                    .font(.caption.weight(.medium))
-                                    .padding(.horizontal, 8)
-                                    .frame(height: 26)
-                                    .contentShape(Capsule())
-                                    .hoverCapsuleHighlight()
-                            }
-                            .buttonStyle(.plain)
-
-                            if previewZoom > 1.05 {
-                                Text("拖动画面平移")
-                                    .font(.caption2)
-                                    .foregroundStyle(.white.opacity(0.68))
-                            }
-
-                            Divider()
-                                .frame(height: 16)
-                        }
+                        Text("第 \(vm.previewPageNumber) / \(maxPages) 页")
+                            .font(.caption.monospacedDigit())
+                            .frame(minWidth: 74)
 
                         Button {
-                            Task { await vm.generatePreview() }
-                        } label: {
-                            HStack(spacing: 6) {
-                                if vm.isPreviewing {
-                                    ProgressView().controlSize(.small)
-                                } else {
-                                    Image(systemName: "sparkles")
-                                }
-                                Text(vm.isPreviewing ? "推理中..." : "生成对比预览")
-                                    .font(.callout.weight(.medium))
+                            if vm.previewPageNumber < Int(maxPages) {
+                                vm.previewPageNumber += 1
                             }
-                            .padding(.horizontal, 10)
+                        } label: {
+                            Image(systemName: "chevron.right")
+                                .font(.system(size: 12, weight: .semibold))
+                                .frame(width: 26, height: 26)
+                                .contentShape(Circle())
+                                .hoverCapsuleHighlight()
+                        }
+                        .buttonStyle(.plain)
+                        .opacity(vm.previewPageNumber >= Int(maxPages) ? 0.35 : 1)
+                        .disabled(vm.previewPageNumber >= Int(maxPages))
+                    }
+
+                    Divider()
+                        .frame(height: 16)
+                }
+
+                if vm.beforeImage != nil {
+                    Button {
+                        withAnimation(.spring(response: 0.25, dampingFraction: 0.85)) {
+                            if previewZoom < 1.5 {
+                                previewZoom = 2.0
+                            } else if previewZoom < 2.5 {
+                                previewZoom = 3.0
+                            } else {
+                                previewZoom = 1.0
+                            }
+                        }
+                    } label: {
+                        let labelText = previewZoom > 2.5 ? "3× 微距" : (previewZoom > 1.2 ? "2× 细节" : "1× 适应")
+                        Label(labelText, systemImage: "magnifyingglass")
+                            .font(.caption.weight(.medium))
+                            .padding(.horizontal, 8)
                             .frame(height: 26)
                             .contentShape(Capsule())
                             .hoverCapsuleHighlight()
-                        }
-                        .buttonStyle(.plain)
-                        .opacity(vm.sourcePath.isEmpty || vm.isPreviewing ? 0.45 : 1)
-                        .disabled(vm.sourcePath.isEmpty || vm.isPreviewing)
                     }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 6)
-                    .adaptiveGlassCapsule(interactive: true, tint: Color.black.opacity(0.52))
-                    .overlay(
-                        Capsule()
-                            .strokeBorder(Color.white.opacity(0.14), lineWidth: 0.75)
-                    )
-                    .adaptiveGlassFallbackShadow(color: .black.opacity(0.28), radius: 10, y: 3)
-                    .foregroundStyle(.white)
+                    .buttonStyle(.plain)
+
+                    if previewZoom > 1.05 {
+                        Text("拖动画面平移")
+                            .font(.caption2)
+                            .foregroundStyle(onDarkStage ? Color.white.opacity(0.68) : Color.secondary)
+                    }
+
+                    Divider()
+                        .frame(height: 16)
                 }
-                .padding(.bottom, 18)
+
+                Button {
+                    Task { await vm.generatePreview() }
+                } label: {
+                    HStack(spacing: 6) {
+                        if vm.isPreviewing {
+                            ProgressView().controlSize(.small)
+                        } else {
+                            Image(systemName: "sparkles")
+                        }
+                        Text(vm.isPreviewing ? "推理中..." : "生成对比预览")
+                            .font(.callout.weight(.medium))
+                    }
+                    .padding(.horizontal, 10)
+                    .frame(height: 26)
+                    .contentShape(Capsule())
+                    .hoverCapsuleHighlight()
+                }
+                .buttonStyle(.plain)
+                .opacity(vm.isPreviewing ? 0.45 : 1)
+                .disabled(vm.isPreviewing)
             }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 6)
+            .adaptiveGlassCapsule(interactive: true, tint: tint)
+            .overlay(
+                Capsule()
+                    .strokeBorder(strokeColor, lineWidth: 0.75)
+            )
+            .adaptiveGlassFallbackShadow(color: .black.opacity(onDarkStage ? 0.28 : 0.12), radius: 10, y: 3)
+            .foregroundStyle(fg)
         }
-        .environment(\.colorScheme, .dark)
     }
 
     private func presetSummaryText(for preset: String) -> String {
