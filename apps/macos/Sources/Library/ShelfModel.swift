@@ -48,6 +48,10 @@ public enum ShelfModel {
         entry.missing && canOpen(entry)
     }
 
+    public static func isVolumeUnmounted(_ entry: LibraryEntry) -> Bool {
+        entry.missing && entry.offlineReason == "volume_unmounted"
+    }
+
     public static func continueVolume(volumes: [LibraryEntry]) -> LibraryEntry? {
         let present = volumes.filter(canOpen)
         if present.isEmpty { return volumes.first }
@@ -79,10 +83,24 @@ public enum ShelfModel {
     public static func keep(status: BookStatus, filter: LibraryFilter) -> Bool {
         switch filter {
         case .all: return true
+        case .starred: return false
         case .missing: return status == .missing
         case .reading: return status == .reading
         case .unread: return status == .unread
         case .finished: return status == .finished
+        }
+    }
+
+    private static func normalizedTag(_ raw: String?) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !trimmed.isEmpty else {
+            return nil
+        }
+        return trimmed.lowercased()
+    }
+
+    private static func entryHasTag(_ entry: LibraryEntry, normalizedTag target: String) -> Bool {
+        entry.tags.contains {
+            $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == target
         }
     }
 
@@ -103,9 +121,11 @@ public enum ShelfModel {
         query: String,
         filter: LibraryFilter,
         sort: LibrarySort,
+        selectedTag: String? = nil,
         progressOf: (LibraryEntry) -> UInt32 = { $0.lastReadPage }
     ) -> [ShelfItem] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let tagFilter = normalizedTag(selectedTag)
         let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
         var grouped = Set<String>()
         var items: [ShelfItem] = []
@@ -114,7 +134,14 @@ public enum ShelfModel {
             let volumes = collection.entryIds.compactMap { byId[$0] }
             for v in volumes { grouped.insert(v.id) }
             guard collectionMatches(collection: collection, volumes: volumes, query: q) else { continue }
-            guard keep(status: collectionStatus(volumes: volumes, progressOf: progressOf), filter: filter) else { continue }
+            if let tagFilter, !volumes.contains(where: { entryHasTag($0, normalizedTag: tagFilter) }) {
+                continue
+            }
+            if filter == .starred {
+                guard volumes.contains(where: \.starred) else { continue }
+            } else {
+                guard keep(status: collectionStatus(volumes: volumes, progressOf: progressOf), filter: filter) else { continue }
+            }
             items.append(.collection(collection, volumes: volumes))
         }
 
@@ -124,7 +151,14 @@ public enum ShelfModel {
                !entry.path.lowercased().contains(q) {
                 continue
             }
-            guard keep(status: bookStatus(entry: entry, page: progressOf(entry)), filter: filter) else { continue }
+            if let tagFilter, !entryHasTag(entry, normalizedTag: tagFilter) {
+                continue
+            }
+            if filter == .starred {
+                guard entry.starred else { continue }
+            } else {
+                guard keep(status: bookStatus(entry: entry, page: progressOf(entry)), filter: filter) else { continue }
+            }
             items.append(.book(entry))
         }
 
@@ -144,8 +178,11 @@ public enum ShelfModel {
             counts[f] = 0
         }
 
-        func record(status: BookStatus) {
+        func record(status: BookStatus, isStarred: Bool) {
             counts[.all, default: 0] += 1
+            if isStarred {
+                counts[.starred, default: 0] += 1
+            }
             switch status {
             case .missing: counts[.missing, default: 0] += 1
             case .reading: counts[.reading, default: 0] += 1
@@ -157,11 +194,17 @@ public enum ShelfModel {
         for collection in collections {
             let volumes = collection.entryIds.compactMap { byId[$0] }
             for v in volumes { grouped.insert(v.id) }
-            record(status: collectionStatus(volumes: volumes, progressOf: progressOf))
+            record(
+                status: collectionStatus(volumes: volumes, progressOf: progressOf),
+                isStarred: volumes.contains(where: \.starred)
+            )
         }
 
         for entry in entries where !grouped.contains(entry.id) {
-            record(status: bookStatus(entry: entry, page: progressOf(entry)))
+            record(
+                status: bookStatus(entry: entry, page: progressOf(entry)),
+                isStarred: entry.starred
+            )
         }
 
         return counts

@@ -202,13 +202,24 @@ struct MainWorkspaceView: View {
             .adaptiveGlassCapsule(interactive: true)
         } else {
             let filter = coordinator.libraryVM.filter
-            let count = coordinator.libraryVM.count(for: filter)
+            let activeTag = coordinator.libraryVM.selectedTag?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let hasActiveTag = activeTag?.isEmpty == false
+            let count = hasActiveTag
+                ? coordinator.libraryVM.shelfItems.count
+                : coordinator.libraryVM.count(for: filter)
+            let pillLabel: String = {
+                if let tag = activeTag, !tag.isEmpty {
+                    return filter == .all ? "#\(tag)" : "\(filter.label) · #\(tag)"
+                }
+                return filter == .all ? "全部漫画" : filter.label
+            }()
             Button {
                 showFilterPopover.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    Text(filter == .all ? "全部漫画" : filter.label)
+                    Text(pillLabel)
                         .font(.system(size: 12.5, weight: .medium))
+                        .lineLimit(1)
                     if count > 0 {
                         Text("\(count)")
                             .font(.system(size: 11.5, weight: .medium).monospacedDigit())
@@ -232,6 +243,7 @@ struct MainWorkspaceView: View {
 
     private var filterPopoverContent: some View {
         let vm = coordinator.libraryVM
+        let tags = vm.readingStats.allTags
         let filters = LibraryFilter.allCases.filter { f in
             if f == .missing {
                 return vm.count(for: .missing) > 0 || vm.filter == .missing
@@ -266,9 +278,66 @@ struct MainWorkspaceView: View {
                 }
                 .buttonStyle(.plain)
             }
+
+            if !tags.isEmpty {
+                Divider()
+                    .padding(.vertical, 4)
+
+                HStack {
+                    Text("按标签筛选")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if vm.selectedTag != nil {
+                        Button("清除") {
+                            vm.selectedTag = nil
+                            showFilterPopover = false
+                        }
+                        .buttonStyle(.plain)
+                        .font(.caption2.weight(.medium))
+                        .foregroundStyle(Color.accentColor)
+                    }
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 2)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(tags) { item in
+                            let active = vm.selectedTag?.caseInsensitiveCompare(item.tag) == .orderedSame
+                            Button {
+                                vm.selectedTag = active ? nil : item.tag
+                                showFilterPopover = false
+                            } label: {
+                                HStack(spacing: 8) {
+                                    Image(systemName: "checkmark")
+                                        .font(.system(size: 11, weight: .semibold))
+                                        .opacity(active ? 1 : 0)
+                                        .foregroundStyle(Color.accentColor)
+                                    Text("#\(item.tag)")
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                    Spacer()
+                                    Text("\(item.count)")
+                                        .font(.caption.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .background(active ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                                .contentShape(Rectangle())
+                                .hoverHighlight(cornerRadius: 6)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+                .frame(maxHeight: 180)
+            }
         }
         .padding(8)
-        .frame(width: 190)
+        .frame(width: 210)
     }
 
     // MARK: - Center Tab Switcher (34pt)
@@ -626,6 +695,21 @@ struct MainWorkspaceView: View {
                 } label: {
                     HStack {
                         Label("智能整理合集…", systemImage: "sparkles.rectangle.stack")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .hoverHighlight(cornerRadius: 6)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showMorePopover = false
+                    vm.showStatsSheet = true
+                } label: {
+                    HStack {
+                        Label("阅读统计…", systemImage: "chart.bar.xaxis")
                         Spacer()
                     }
                     .padding(.horizontal, 10)

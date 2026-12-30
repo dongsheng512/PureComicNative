@@ -10,7 +10,8 @@ extension ReaderViewModel {
             preset: "balanced",
             scale: profile.clampedScale(UInt8(clamping: enhanceScale)),
             noiseLevel: profile.clampedNoise(Int8(enhanceNoise)),
-            engine: profile.id
+            engine: profile.id,
+            hybridBw: (selectedEngineId == "apisr-coreml" && enhanceScale == 2 && hybridBwRouting) ? true : nil
         )
     }
 

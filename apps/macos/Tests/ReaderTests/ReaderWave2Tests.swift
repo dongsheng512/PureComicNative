@@ -416,4 +416,37 @@ struct ReaderViewModelWave2Tests {
         #expect(recorded[0].path == bookB)
         #expect(recorded[0].seconds >= 17)
     }
+
+    @Test("currentEnhanceOptions passes hybridBw only for APISR 2x when hybridBwRouting is enabled")
+    func hybridBwEnhanceOptionsWiring() async throws {
+        let defaults = UserDefaults.standard
+        let keys = ["comic.reader.engine", "comic.enhanceScale", "comic.reader.hybridBwRouting"]
+        let saved = Dictionary(uniqueKeysWithValues: keys.map { ($0, defaults.object(forKey: $0)) })
+        defer {
+            for k in keys {
+                if let val = saved[k] ?? nil {
+                    defaults.set(val, forKey: k)
+                } else {
+                    defaults.removeObject(forKey: k)
+                }
+            }
+        }
+
+        let daemon = try StubReaderDaemon(pageCount: 2)
+        let vm = ReaderViewModel(client: daemon)
+        vm.selectedEngineId = "apisr-coreml"
+        vm.enhanceScale = 2
+        vm.hybridBwRouting = false
+        #expect(vm.currentEnhanceOptions().hybridBw == nil)
+
+        vm.hybridBwRouting = true
+        #expect(vm.currentEnhanceOptions().hybridBw == true)
+
+        vm.enhanceScale = 4
+        #expect(vm.currentEnhanceOptions().hybridBw == nil)
+
+        vm.enhanceScale = 2
+        vm.selectedEngineId = "mangajanai-coreml"
+        #expect(vm.currentEnhanceOptions().hybridBw == nil)
+    }
 }

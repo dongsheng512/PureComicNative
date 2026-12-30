@@ -99,6 +99,11 @@ public final class LibraryViewModel {
             shelfCacheDirty = true
         }
     }
+    public var selectedTag: String? {
+        didSet {
+            shelfCacheDirty = true
+        }
+    }
     public var filter: LibraryFilter {
         didSet {
             LibraryPrefsStore.saveFilter(filter)
@@ -140,6 +145,8 @@ public final class LibraryViewModel {
     public var scanPreview: LibraryScanPreview?
     public var showWatchFoldersSheet: Bool = false
     public var showSmartOrganizeSheet: Bool = false
+    public var editingTagsEntry: LibraryEntry?
+    public var showStatsSheet: Bool = false
     public var pendingDissolveCollection: LibraryCollection?
     public var collectionNameDialog: CollectionNameDialogMode?
     public var pendingExternalOpen: PendingExternalOpen?
@@ -172,19 +179,30 @@ public final class LibraryViewModel {
 
     public var shelfItems: [ShelfItem] {
         // Register Observation dependencies on all cache inputs.
-        let _ = (entries, collections, searchQuery, filter, sort)
+        let _ = (entries, collections, searchQuery, filter, sort, selectedTag)
         if shelfCacheDirty {
             cachedShelfItems = ShelfModel.buildShelf(
                 entries: entries,
                 collections: collections,
                 query: searchQuery,
                 filter: filter,
-                sort: sort
+                sort: sort,
+                selectedTag: selectedTag
             )
             shelfCacheDirty = false
             shelfRecomputeCount += 1
         }
         return cachedShelfItems
+    }
+
+    public var readingStats: LibraryReadingStats {
+        LibraryStatsHelper.computeBasicStats(
+            entries: entries,
+            collections: collections,
+            starredOf: { $0.starred },
+            tagsOf: { $0.tags },
+            readSecondsOf: { $0.readSeconds }
+        )
     }
 
     public func count(for targetFilter: LibraryFilter) -> Int {
@@ -639,6 +657,67 @@ public final class LibraryViewModel {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    public func toggleStar(_ entry: LibraryEntry) async {
+        let nextStarred = !entry.starred
+        if let idx = entries.firstIndex(where: { $0.id == entry.id }) {
+            let cur = entries[idx]
+            entries[idx] = LibraryEntry(
+                id: cur.id,
+                path: cur.path,
+                kind: cur.kind,
+                title: cur.title,
+                pageCount: cur.pageCount,
+                coverPath: cur.coverPath,
+                coverLen: cur.coverLen,
+                coverMtime: cur.coverMtime,
+                lastReadPage: cur.lastReadPage,
+                addedAt: cur.addedAt,
+                lastOpenedAt: cur.lastOpenedAt,
+                jobId: cur.jobId,
+                enhanceState: cur.enhanceState,
+                outputPath: cur.outputPath,
+                missing: cur.missing,
+                offlineReason: cur.offlineReason,
+                starred: nextStarred,
+                tags: cur.tags,
+                readSeconds: cur.readSeconds
+            )
+        }
+        do {
+            try await client.setLibraryEntryMeta(id: entry.id, starred: nextStarred, tags: nil)
+            await loadLibrary()
+        } catch {
+            errorMessage = error.localizedDescription
+            await loadLibrary()
+        }
+    }
+
+    public func updateTags(for entry: LibraryEntry, tags: [String]) async {
+        var seen = Set<String>()
+        let normalized = tags.compactMap { raw -> String? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            let key = trimmed.lowercased()
+            guard seen.insert(key).inserted else { return nil }
+            return trimmed
+        }
+        do {
+            try await client.setLibraryEntryMeta(id: entry.id, starred: nil, tags: normalized)
+            await loadLibrary()
+            if let active = selectedTag,
+               !readingStats.allTags.contains(where: { $0.tag.caseInsensitiveCompare(active) == .orderedSame }) {
+                selectedTag = nil
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func recordReadTime(path: String, seconds: UInt64) async {
+        guard !path.isEmpty, seconds > 0 else { return }
+        try? await client.addLibraryReadTime(path: path, seconds: seconds)
     }
 
     public func removeEntries(_ ids: [String]) async {

@@ -121,6 +121,32 @@ public struct LibraryShelfView: View {
                 }
             )
         }
+        .sheet(item: $vm.editingTagsEntry) { entry in
+            BookTagsEditorSheet(
+                entry: entry,
+                existingLibraryTags: vm.readingStats.allTags,
+                onSave: { tags in
+                    vm.editingTagsEntry = nil
+                    Task { await vm.updateTags(for: entry, tags: tags) }
+                },
+                onCancel: {
+                    vm.editingTagsEntry = nil
+                }
+            )
+        }
+        .sheet(isPresented: $vm.showStatsSheet) {
+            LibraryStatsSheet(
+                stats: vm.readingStats,
+                selectedTag: vm.selectedTag,
+                onSelectTag: { tag in
+                    vm.selectedTag = tag
+                    vm.showStatsSheet = false
+                },
+                onClose: {
+                    vm.showStatsSheet = false
+                }
+            )
+        }
         .sheet(item: $vm.collectionNameDialog) { mode in
             let dialogEntries: [LibraryEntry] = {
                 switch mode {
@@ -322,41 +348,83 @@ public struct LibraryShelfView: View {
     }
 
     @ViewBuilder
+    private func activeTagBanner(_ tag: String) -> some View {
+        HStack(spacing: 8) {
+            HStack(spacing: 5) {
+                Image(systemName: "tag.fill")
+                    .font(.caption2)
+                Text(tag)
+                    .font(.caption.weight(.semibold))
+                Button {
+                    vm.selectedTag = nil
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.caption)
+                }
+                .buttonStyle(.plain)
+                .help("清除标签筛选")
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 5)
+            .background(Color.accentColor.opacity(0.14), in: Capsule())
+            .foregroundStyle(Color.accentColor)
+
+            Spacer()
+        }
+        .padding(.horizontal, AppDesign.shelfHorizontalPadding)
+    }
+
+    @ViewBuilder
     private var contentArea: some View {
         let items = vm.shelfItems
         if vm.isLoading && vm.entries.isEmpty {
             ProgressView("正在加载书库...")
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if items.isEmpty {
-            ContentUnavailableView {
-                Label(
-                    vm.entries.isEmpty ? "书库还是空的" : "没有匹配的漫画",
-                    systemImage: "books.vertical"
-                )
-            } description: {
-                Text(
-                    vm.entries.isEmpty
-                        ? "拖拽漫画文件/文件夹到窗口，或直接点击下方导入"
-                        : "尝试清空搜索词或切换筛选条件"
-                )
-            } actions: {
-                if vm.entries.isEmpty {
-                    HStack(spacing: 12) {
-                        Button("导入漫画…") {
-                            Task { await vm.importFilesOrFolders() }
-                        }
-                        .buttonStyle(.borderedProminent)
+            VStack(spacing: 0) {
+                if let activeTag = vm.selectedTag, !activeTag.isEmpty {
+                    activeTagBanner(activeTag)
+                        .padding(.top, topBarInset + 6)
+                }
+                ContentUnavailableView {
+                    Label(
+                        vm.entries.isEmpty ? "书库还是空的" : "没有匹配的漫画",
+                        systemImage: "books.vertical"
+                    )
+                } description: {
+                    Text(
+                        vm.entries.isEmpty
+                            ? "拖拽漫画文件/文件夹到窗口，或直接点击下方导入"
+                            : "尝试清空搜索词或切换筛选条件"
+                    )
+                } actions: {
+                    if vm.entries.isEmpty {
+                        HStack(spacing: 12) {
+                            Button("导入漫画…") {
+                                Task { await vm.importFilesOrFolders() }
+                            }
+                            .buttonStyle(.borderedProminent)
 
-                        Button("扫描文件夹…") {
-                            Task { await vm.scanDirectory() }
+                            Button("扫描文件夹…") {
+                                Task { await vm.scanDirectory() }
+                            }
+                        }
+                    } else if vm.selectedTag != nil {
+                        Button("清除标签筛选") {
+                            vm.selectedTag = nil
                         }
                     }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if vm.viewMode == .grid {
             ScrollView {
                 VStack(spacing: 0) {
+                    if let activeTag = vm.selectedTag, !activeTag.isEmpty {
+                        activeTagBanner(activeTag)
+                            .padding(.top, topBarInset + 6)
+                            .padding(.bottom, 10)
+                    }
                     LazyVGrid(columns: gridColumns, spacing: AppDesign.cardSpacing) {
                         ForEach(items) { item in
                             switch item {
@@ -369,6 +437,8 @@ public struct LibraryShelfView: View {
                                     draggedSelectionIds: Array(vm.selectedEntryIds),
                                     onOpen: { Task { await vm.openBook(entry) } },
                                     onEnhance: { vm.onEnhanceBook?(entry) },
+                                    onToggleStar: { Task { await vm.toggleStar(entry) } },
+                                    onEditTags: { vm.editingTagsEntry = entry },
                                     onSelectWithModifiers: { cmd, shift in
                                         vm.selectWithModifiers(entryId: entry.id, command: cmd, shift: shift)
                                     },
@@ -406,7 +476,7 @@ public struct LibraryShelfView: View {
                         }
                     }
                     .padding(.horizontal, AppDesign.shelfHorizontalPadding)
-                    .padding(.top, topBarInset + 6)
+                    .padding(.top, (vm.selectedTag?.isEmpty == false) ? 0 : (topBarInset + 6))
                     .padding(.bottom, vm.isSelectionMode ? 88 : 20)
                 }
             }
@@ -414,6 +484,11 @@ public struct LibraryShelfView: View {
             VStack(spacing: 0) {
                 Color.clear
                     .frame(height: topBarInset)
+
+                if let activeTag = vm.selectedTag, !activeTag.isEmpty {
+                    activeTagBanner(activeTag)
+                        .padding(.vertical, 6)
+                }
 
                 let bookItems: [LibraryEntry] = items.compactMap {
                     if case .book(let e) = $0 { return e }
@@ -431,6 +506,8 @@ public struct LibraryShelfView: View {
                     selectedEntryIds: vm.selectedEntryIds,
                     onOpenBook: { entry in Task { await vm.openBook(entry) } },
                     onEnhanceBook: { entry in vm.onEnhanceBook?(entry) },
+                    onToggleStar: { entry in Task { await vm.toggleStar(entry) } },
+                    onEditTags: { entry in vm.editingTagsEntry = entry },
                     onToggleSelect: { id in vm.toggleSelection(id) },
                     onOpenCollection: { col in vm.openedCollectionId = col.id },
                     onRevealInFinder: { path in vm.revealInFinder(path: path) },

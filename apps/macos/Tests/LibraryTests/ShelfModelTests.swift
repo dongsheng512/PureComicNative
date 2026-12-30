@@ -14,7 +14,11 @@ private func makeEntry(
     addedAt: String = "2026-01-01T00:00:00Z",
     lastOpenedAt: String? = nil,
     missing: Bool = false,
-    outputPath: String? = nil
+    outputPath: String? = nil,
+    offlineReason: String? = nil,
+    starred: Bool = false,
+    tags: [String] = [],
+    readSeconds: UInt64 = 0
 ) -> LibraryEntry {
     LibraryEntry(
         id: id,
@@ -31,7 +35,11 @@ private func makeEntry(
         jobId: nil,
         enhanceState: "none",
         outputPath: outputPath,
-        missing: missing
+        missing: missing,
+        offlineReason: offlineReason,
+        starred: starred,
+        tags: tags,
+        readSeconds: readSeconds
     )
 }
 
@@ -416,6 +424,174 @@ struct ShelfModelTests {
             TagCount(tag: "Vol 2", count: 2),
             TagCount(tag: "Vol 10", count: 2),
             TagCount(tag: "Action", count: 1)
+        ])
+    }
+
+    @Test("ShelfModel.isVolumeUnmounted distinguishes unmounted external drives from missing files")
+    func volumeUnmountedDistinction() {
+        let unmounted = makeEntry(
+            id: "u1",
+            title: "External Volume",
+            path: "/Volumes/MangaSSD/book.cbz",
+            missing: true,
+            offlineReason: "volume_unmounted"
+        )
+        let normalMissing = makeEntry(
+            id: "m1",
+            title: "Deleted Book",
+            missing: true,
+            offlineReason: nil
+        )
+        let otherReason = makeEntry(
+            id: "o1",
+            title: "Other Missing",
+            missing: true,
+            offlineReason: "file_deleted"
+        )
+        let present = makeEntry(
+            id: "p1",
+            title: "Present Book",
+            missing: false,
+            offlineReason: "volume_unmounted"
+        )
+
+        #expect(ShelfModel.isVolumeUnmounted(unmounted) == true)
+        #expect(ShelfModel.canOpen(unmounted) == false)
+        #expect(ShelfModel.isVolumeUnmounted(normalMissing) == false)
+        #expect(ShelfModel.isVolumeUnmounted(otherReason) == false)
+        #expect(ShelfModel.isVolumeUnmounted(present) == false)
+    }
+
+    @Test("LibraryFilter.starred filters standalone books and collections and matches filter counts")
+    func starredFilterAndCounts() {
+        let starredBook = makeEntry(id: "s1", title: "Starred Solo", starred: true)
+        let plainBook = makeEntry(id: "p1", title: "Plain Solo", starred: false)
+        let colVolStarred = makeEntry(id: "cv1", title: "Col Vol 1", starred: true)
+        let colVolPlain = makeEntry(id: "cv2", title: "Col Vol 2", starred: false)
+        let unstarredColVol = makeEntry(id: "uv1", title: "Unstarred Vol 1", starred: false)
+
+        let starredCol = LibraryCollection(id: "c_star", title: "Starred Series", entryIds: ["cv1", "cv2"])
+        let plainCol = LibraryCollection(id: "c_plain", title: "Plain Series", entryIds: ["uv1"])
+
+        let entries = [starredBook, plainBook, colVolStarred, colVolPlain, unstarredColVol]
+        let collections = [starredCol, plainCol]
+
+        #expect(LibraryFilter.allCases.prefix(3).map(\.self) == [.all, .starred, .reading])
+        #expect(LibraryFilter.starred.label == "收藏")
+
+        let starredShelf = ShelfModel.buildShelf(
+            entries: entries,
+            collections: collections,
+            query: "",
+            filter: .starred,
+            sort: .title
+        )
+        #expect(starredShelf.map(\.id) == ["col:c_star", "book:s1"])
+
+        let counts = ShelfModel.computeFilterCounts(entries: entries, collections: collections)
+        #expect(counts[.starred] == 2)
+        for target in LibraryFilter.allCases {
+            let expected = ShelfModel.buildShelf(
+                entries: entries,
+                collections: collections,
+                query: "",
+                filter: target,
+                sort: .title
+            ).count
+            #expect(counts[target] == expected, "Mismatch for filter \(target.rawValue)")
+        }
+    }
+
+    @Test("ShelfModel.buildShelf filters books and collections by selectedTag case-insensitively")
+    func selectedTagFiltering() {
+        let b1 = makeEntry(id: "b1", title: "Akira", tags: ["Sci-Fi", "Classic"])
+        let b2 = makeEntry(id: "b2", title: "Slam Dunk", tags: ["Sports"])
+        let v1 = makeEntry(id: "v1", title: "Blame! 01", tags: ["sci-fi", "Cyberpunk"])
+        let v2 = makeEntry(id: "v2", title: "Blame! 02", tags: [])
+        let col = LibraryCollection(id: "c1", title: "Blame!", entryIds: ["v1", "v2"])
+
+        let sciFi = ShelfModel.buildShelf(
+            entries: [b1, b2, v1, v2],
+            collections: [col],
+            query: "",
+            filter: .all,
+            sort: .title,
+            selectedTag: "SCI-FI"
+        )
+        #expect(sciFi.map(\.id) == ["book:b1", "col:c1"])
+
+        let sports = ShelfModel.buildShelf(
+            entries: [b1, b2, v1, v2],
+            collections: [col],
+            query: "",
+            filter: .all,
+            sort: .title,
+            selectedTag: "  sports  "
+        )
+        #expect(sports.map(\.id) == ["book:b2"])
+
+        let noTag = ShelfModel.buildShelf(
+            entries: [b1, b2, v1, v2],
+            collections: [col],
+            query: "",
+            filter: .all,
+            sort: .title,
+            selectedTag: nil
+        )
+        #expect(noTag.count == 3)
+    }
+
+    @Test("LibraryStatsHelper.computeBasicStats reads real LibraryEntry starred, tags, and readSeconds")
+    func libraryStatsWithRealEntryFields() {
+        let e1 = makeEntry(
+            id: "e1",
+            title: "Book 1",
+            pageCount: 20,
+            lastReadPage: 19,
+            starred: true,
+            tags: ["Sci-Fi", "Mecha"],
+            readSeconds: 1800
+        )
+        let e2 = makeEntry(
+            id: "e2",
+            title: "Book 2",
+            pageCount: 20,
+            lastReadPage: 5,
+            starred: false,
+            tags: ["Sci-Fi", "Drama"],
+            readSeconds: 600
+        )
+        let e3 = makeEntry(
+            id: "e3",
+            title: "Book 3",
+            pageCount: 20,
+            lastReadPage: 0,
+            starred: true,
+            tags: [],
+            readSeconds: 0
+        )
+        let col = LibraryCollection(id: "c1", title: "Col", entryIds: ["e1", "e2"])
+
+        let stats = LibraryStatsHelper.computeBasicStats(
+            entries: [e1, e2, e3],
+            collections: [col],
+            starredOf: { $0.starred },
+            tagsOf: { $0.tags },
+            readSecondsOf: { $0.readSeconds }
+        )
+
+        #expect(stats.totalBooks == 3)
+        #expect(stats.collectionCount == 1)
+        #expect(stats.finishedCount == 1)
+        #expect(stats.readingCount == 1)
+        #expect(stats.unreadCount == 1)
+        #expect(stats.starredCount == 2)
+        #expect(stats.totalReadSeconds == 2400)
+        #expect(LibraryStatsHelper.formatReadDuration(stats.totalReadSeconds) == "40 分钟")
+        #expect(stats.allTags == [
+            TagCount(tag: "Sci-Fi", count: 2),
+            TagCount(tag: "Drama", count: 1),
+            TagCount(tag: "Mecha", count: 1)
         ])
     }
 }

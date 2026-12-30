@@ -12,6 +12,8 @@ struct BookCardView: View {
     let draggedSelectionIds: [String]
     let onOpen: () -> Void
     let onEnhance: (() -> Void)?
+    let onToggleStar: () -> Void
+    let onEditTags: () -> Void
     let onSelectWithModifiers: (_ command: Bool, _ shift: Bool) -> Void
     let onRevealInFinder: () -> Void
     let onCreateCollection: () -> Void
@@ -30,6 +32,8 @@ struct BookCardView: View {
         draggedSelectionIds: [String] = [],
         onOpen: @escaping () -> Void,
         onEnhance: (() -> Void)? = nil,
+        onToggleStar: @escaping () -> Void = {},
+        onEditTags: @escaping () -> Void = {},
         onSelectWithModifiers: @escaping (_ command: Bool, _ shift: Bool) -> Void,
         onRevealInFinder: @escaping () -> Void,
         onCreateCollection: @escaping () -> Void,
@@ -44,6 +48,8 @@ struct BookCardView: View {
         self.draggedSelectionIds = draggedSelectionIds
         self.onOpen = onOpen
         self.onEnhance = onEnhance
+        self.onToggleStar = onToggleStar
+        self.onEditTags = onEditTags
         self.onSelectWithModifiers = onSelectWithModifiers
         self.onRevealInFinder = onRevealInFinder
         self.onCreateCollection = onCreateCollection
@@ -127,12 +133,21 @@ struct BookCardView: View {
                 VStack {
                     HStack {
                         if !ShelfModel.canOpen(entry) {
-                            Text("缺失")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.red.opacity(0.9), in: Capsule())
-                                .foregroundStyle(.white)
+                            if ShelfModel.isVolumeUnmounted(entry) {
+                                Text("外置盘未连接")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color(nsColor: .systemGray).opacity(0.88), in: Capsule())
+                                    .foregroundStyle(.white)
+                            } else {
+                                Text("缺失")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.red.opacity(0.9), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
                         } else if ShelfModel.isEnhancedFallbackOnly(entry) {
                             Text("仅增强版")
                                 .font(.caption2.weight(.semibold))
@@ -195,19 +210,33 @@ struct BookCardView: View {
                         }
                     }
                     Spacer()
-                    if !isSelectionMode && ShelfModel.canOpen(entry) && entry.pageCount > 0 {
+                    if !isSelectionMode {
                         HStack {
-                            Spacer()
-                            Button(action: onOpen) {
-                                Image(systemName: "play.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .offset(x: 1)
-                                    .coverOverlayCircle(size: 32)
+                            Button(action: onToggleStar) {
+                                Image(systemName: entry.starred ? "star.fill" : "star")
+                                    .font(.system(size: 12, weight: .semibold))
+                                    .foregroundStyle(entry.starred ? Color.yellow : Color.white)
+                                    .coverOverlayCircle(size: 28)
                             }
                             .buttonStyle(.plain)
-                            .help("打开阅读")
-                            .opacity(isHovering ? 1 : 0)
-                            .allowsHitTesting(isHovering)
+                            .help(entry.starred ? "取消收藏" : "收藏")
+                            .opacity((entry.starred || isHovering) ? 1 : 0)
+                            .allowsHitTesting(entry.starred || isHovering)
+
+                            Spacer()
+
+                            if ShelfModel.canOpen(entry) && entry.pageCount > 0 {
+                                Button(action: onOpen) {
+                                    Image(systemName: "play.fill")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .offset(x: 1)
+                                        .coverOverlayCircle(size: 32)
+                                }
+                                .buttonStyle(.plain)
+                                .help("打开阅读")
+                                .opacity(isHovering ? 1 : 0)
+                                .allowsHitTesting(isHovering)
+                            }
                         }
                         .padding(.bottom, progress > 0 ? 4 : 0)
                     }
@@ -236,6 +265,26 @@ struct BookCardView: View {
                 .font(.system(size: 11))
                 .foregroundStyle(.secondary)
                 .lineLimit(1)
+
+                if !entry.tags.isEmpty {
+                    HStack(spacing: 4) {
+                        ForEach(Array(entry.tags.prefix(2)), id: \.self) { tag in
+                            Text(tag)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.primary.opacity(0.07), in: Capsule())
+                        }
+                        if entry.tags.count > 2 {
+                            Text("+\(entry.tags.count - 2)")
+                                .font(.system(size: 10, weight: .medium).monospacedDigit())
+                                .foregroundStyle(.tertiary)
+                        }
+                    }
+                    .padding(.top, 2)
+                }
             }
         }
         .contentShape(Rectangle())
@@ -294,6 +343,8 @@ struct BookCardView: View {
         if let onEnhance, !entry.missing && entry.pageCount > 0 {
             Button("整本增强…", action: onEnhance)
         }
+        Button(entry.starred ? "取消收藏" : "收藏", action: onToggleStar)
+        Button("编辑标签…", action: onEditTags)
         Button("在 Finder 中显示", action: onRevealInFinder)
         Divider()
         Button("新建合集...", action: onCreateCollection)

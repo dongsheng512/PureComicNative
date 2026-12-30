@@ -591,3 +591,376 @@ struct AddBooksToCollectionSheet: View {
         .frame(width: 500, height: 420)
     }
 }
+
+private struct FlowTagLayout: Layout {
+    var spacing: CGFloat = 6
+    var lineSpacing: CGFloat = 6
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let maxWidth = proposal.width ?? .infinity
+        var rowWidth: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var totalHeight: CGFloat = 0
+        var maxRowWidth: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if rowWidth > 0 && rowWidth + spacing + size.width > maxWidth {
+                totalHeight += rowHeight + lineSpacing
+                maxRowWidth = max(maxRowWidth, rowWidth)
+                rowWidth = size.width
+                rowHeight = size.height
+            } else {
+                rowWidth = rowWidth == 0 ? size.width : rowWidth + spacing + size.width
+                rowHeight = max(rowHeight, size.height)
+            }
+        }
+        maxRowWidth = max(maxRowWidth, rowWidth)
+        totalHeight += rowHeight
+        return CGSize(width: proposal.width ?? maxRowWidth, height: totalHeight)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var x = bounds.minX
+        var y = bounds.minY
+        var rowHeight: CGFloat = 0
+
+        for subview in subviews {
+            let size = subview.sizeThatFits(.unspecified)
+            if x > bounds.minX && x + size.width > bounds.maxX {
+                x = bounds.minX
+                y += rowHeight + lineSpacing
+                rowHeight = 0
+            }
+            subview.place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(size))
+            x += size.width + spacing
+            rowHeight = max(rowHeight, size.height)
+        }
+    }
+}
+
+struct BookTagsEditorSheet: View {
+    let entry: LibraryEntry
+    let existingLibraryTags: [TagCount]
+    let onSave: ([String]) -> Void
+    let onCancel: () -> Void
+
+    @State private var tags: [String]
+    @State private var inputText: String = ""
+    @FocusState private var isInputFocused: Bool
+
+    init(
+        entry: LibraryEntry,
+        existingLibraryTags: [TagCount],
+        onSave: @escaping ([String]) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.entry = entry
+        self.existingLibraryTags = existingLibraryTags
+        self.onSave = onSave
+        self.onCancel = onCancel
+        _tags = State(initialValue: entry.tags)
+    }
+
+    private var suggestedTags: [TagCount] {
+        let current = Set(tags.map { $0.lowercased() })
+        return existingLibraryTags.filter { !current.contains($0.tag.lowercased()) }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("编辑标签")
+                    .font(.headline)
+                Text(entry.title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                Text("当前标签")
+                    .font(.caption.weight(.medium))
+                    .foregroundStyle(.secondary)
+
+                if tags.isEmpty {
+                    Text("尚未添加标签，可在下方输入或从常用标签快速添加")
+                        .font(.caption)
+                        .foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.vertical, 8)
+                } else {
+                    FlowTagLayout(spacing: 6, lineSpacing: 6) {
+                        ForEach(tags, id: \.self) { tag in
+                            HStack(spacing: 4) {
+                                Text(tag)
+                                    .font(.caption.weight(.medium))
+                                Button {
+                                    removeTag(tag)
+                                } label: {
+                                    Image(systemName: "xmark")
+                                        .font(.system(size: 9, weight: .bold))
+                                        .foregroundStyle(.secondary)
+                                }
+                                .buttonStyle(.plain)
+                                .help("移除标签")
+                            }
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(Color.accentColor.opacity(0.14), in: Capsule())
+                            .foregroundStyle(Color.accentColor)
+                        }
+                    }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("输入新标签，支持逗号分隔或回车添加", text: $inputText)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($isInputFocused)
+                    .onSubmit {
+                        commitInputText()
+                    }
+                    .onChange(of: inputText) { _, newValue in
+                        if newValue.contains(",") || newValue.contains("，") {
+                            commitInputText()
+                        }
+                    }
+
+                Button("添加") {
+                    commitInputText()
+                }
+                .disabled(inputText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+
+            if !suggestedTags.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("书库已有标签（点击快速添加）")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(.secondary)
+
+                    ScrollView {
+                        FlowTagLayout(spacing: 6, lineSpacing: 6) {
+                            ForEach(suggestedTags) { item in
+                                Button {
+                                    appendTag(item.tag)
+                                } label: {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "plus")
+                                            .font(.system(size: 9, weight: .bold))
+                                        Text(item.tag)
+                                            .font(.caption)
+                                        Text("\(item.count)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(.secondary)
+                                    }
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .background(Color.primary.opacity(0.06), in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 110)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                if !tags.isEmpty {
+                    Button("清空标签", role: .destructive) {
+                        tags.removeAll()
+                    }
+                }
+                Spacer()
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("保存") {
+                    commitInputText()
+                    onSave(tags)
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .padding()
+        .frame(width: 460)
+        .onAppear {
+            DispatchQueue.main.async {
+                isInputFocused = true
+            }
+        }
+    }
+
+    private func commitInputText() {
+        let parts = inputText.split(whereSeparator: { $0 == "," || $0 == "，" })
+        for part in parts {
+            appendTag(String(part))
+        }
+        inputText = ""
+    }
+
+    private func appendTag(_ raw: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        if !tags.contains(where: { $0.caseInsensitiveCompare(trimmed) == .orderedSame }) {
+            tags.append(trimmed)
+        }
+    }
+
+    private func removeTag(_ target: String) {
+        tags.removeAll { $0 == target }
+    }
+}
+
+struct LibraryStatsSheet: View {
+    let stats: LibraryReadingStats
+    let selectedTag: String?
+    let onSelectTag: (String) -> Void
+    let onClose: () -> Void
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10),
+        GridItem(.flexible(), spacing: 10)
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("阅读统计")
+                        .font(.headline)
+                    Text("书库概览与常用标签分布")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+
+            LazyVGrid(columns: columns, spacing: 10) {
+                statCard(
+                    title: "总藏书",
+                    value: "\(stats.totalBooks)",
+                    icon: "books.vertical.fill",
+                    tint: .blue
+                )
+                statCard(
+                    title: "合集数",
+                    value: "\(stats.collectionCount)",
+                    icon: "rectangle.stack.fill",
+                    tint: .indigo
+                )
+                statCard(
+                    title: "已读完",
+                    value: "\(stats.finishedCount)",
+                    icon: "checkmark.circle.fill",
+                    tint: .green
+                )
+                statCard(
+                    title: "在读",
+                    value: "\(stats.readingCount)",
+                    icon: "book.fill",
+                    tint: .orange
+                )
+                statCard(
+                    title: "收藏",
+                    value: "\(stats.starredCount)",
+                    icon: "star.fill",
+                    tint: .yellow
+                )
+                statCard(
+                    title: "总阅读时长",
+                    value: LibraryStatsHelper.formatReadDuration(stats.totalReadSeconds),
+                    icon: "clock.fill",
+                    tint: .purple
+                )
+            }
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("常用标签")
+                        .font(.subheadline.weight(.semibold))
+                    Spacer()
+                    if !stats.allTags.isEmpty {
+                        Text("点击标签立即筛选书架")
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+
+                if stats.allTags.isEmpty {
+                    Text("还没有为漫画添加自定义标签，可在漫画右键菜单中选择「编辑标签…」")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
+                        .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                } else {
+                    ScrollView {
+                        FlowTagLayout(spacing: 8, lineSpacing: 8) {
+                            ForEach(stats.allTags) { item in
+                                let active = selectedTag?.caseInsensitiveCompare(item.tag) == .orderedSame
+                                Button {
+                                    onSelectTag(item.tag)
+                                } label: {
+                                    HStack(spacing: 5) {
+                                        Text("#\(item.tag)")
+                                            .font(.callout.weight(active ? .semibold : .regular))
+                                        Text("\(item.count)")
+                                            .font(.caption.monospacedDigit())
+                                            .foregroundStyle(active ? Color.accentColor : Color.secondary)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(
+                                        active ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.06),
+                                        in: Capsule()
+                                    )
+                                    .foregroundStyle(active ? Color.accentColor : Color.primary)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .frame(maxHeight: 150)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                Spacer()
+                Button("完成", action: onClose)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding()
+        .frame(width: 520)
+    }
+
+    private func statCard(title: String, value: String, icon: String, tint: Color) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(tint)
+                Text(title)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            Text(value)
+                .font(.title3.weight(.semibold).monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(11)
+        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}

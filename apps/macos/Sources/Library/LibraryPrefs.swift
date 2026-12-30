@@ -21,6 +21,7 @@ public enum LibrarySort: String, CaseIterable, Identifiable, Codable, Sendable {
 
 public enum LibraryFilter: String, CaseIterable, Identifiable, Codable, Sendable {
     case all
+    case starred
     case reading
     case unread
     case finished
@@ -31,6 +32,7 @@ public enum LibraryFilter: String, CaseIterable, Identifiable, Codable, Sendable
     public var label: String {
         switch self {
         case .all: return "全部"
+        case .starred: return "收藏"
         case .reading: return "在读"
         case .unread: return "未读"
         case .finished: return "已读"

@@ -186,6 +186,31 @@ struct NativeSettingsView: View {
                         Text(sort.label).tag(sort)
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack {
+                        Text("封面大小")
+                        Spacer()
+                        Text("\(Int(coordinator.libraryVM.gridCardWidth.rounded())) pt")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                        if Int(coordinator.libraryVM.gridCardWidth.rounded()) != Int(LibraryPrefsStore.defaultGridCardWidth) {
+                            Button("恢复默认") {
+                                coordinator.libraryVM.gridCardWidth = LibraryPrefsStore.defaultGridCardWidth
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                        }
+                    }
+                    Slider(
+                        value: Binding(
+                            get: { Double(coordinator.libraryVM.gridCardWidth) },
+                            set: { coordinator.libraryVM.gridCardWidth = CGFloat($0) }
+                        ),
+                        in: Double(LibraryPrefsStore.minGridCardWidth)...Double(LibraryPrefsStore.maxGridCardWidth),
+                        step: 8
+                    )
+                }
             }
 
             Section("数据目录") {
@@ -317,6 +342,20 @@ struct NativeSettingsView: View {
                         step: 20
                     )
                 }
+
+                Picker("翻页键位方案", selection: Binding(
+                    get: { coordinator.readerVM.keyPreset },
+                    set: { coordinator.readerVM.keyPreset = $0 }
+                )) {
+                    ForEach(ReaderKeyPreset.allCases) { preset in
+                        Text(preset.label).tag(preset)
+                    }
+                }
+                .pickerStyle(.segmented)
+
+                Text(coordinator.readerVM.keyPreset.summary)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
 
             Section("AI 实时超分默认") {
@@ -355,6 +394,14 @@ struct NativeSettingsView: View {
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(.secondary)
                     }
+                }
+
+                if currentProfile.id == "apisr-coreml"
+                    && Int(currentProfile.clampedScale(UInt8(clamping: coordinator.readerVM.enhanceScale))) == 2 {
+                    Toggle("APISR 2× 黑白页自动护网点 (MangaJaNai)", isOn: Binding(
+                        get: { coordinator.readerVM.hybridBwRouting },
+                        set: { coordinator.readerVM.hybridBwRouting = $0 }
+                    ))
                 }
 
                 Text("单本书内单独修改的模型会按书记住，新打开的漫画使用以上默认配置。")

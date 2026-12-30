@@ -356,12 +356,21 @@ private struct CollectionVolumeCardView: View {
                                 .background(Color.accentColor.opacity(0.92), in: Capsule())
                                 .foregroundStyle(.white)
                         } else if !ShelfModel.canOpen(entry) {
-                            Text("缺失")
-                                .font(.caption2.weight(.semibold))
-                                .padding(.horizontal, 6)
-                                .padding(.vertical, 2)
-                                .background(.red.opacity(0.9), in: Capsule())
-                                .foregroundStyle(.white)
+                            if ShelfModel.isVolumeUnmounted(entry) {
+                                Text("外置盘未连接")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(Color(nsColor: .systemGray).opacity(0.88), in: Capsule())
+                                    .foregroundStyle(.white)
+                            } else {
+                                Text("缺失")
+                                    .font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 2)
+                                    .background(.red.opacity(0.9), in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
                         } else if entry.enhanceState == "done" || entry.enhanceState == "completed" {
                             Text("已增强")
                                 .font(.caption2.weight(.semibold))

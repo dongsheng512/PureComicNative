@@ -185,6 +185,10 @@ public final class AppCoordinator {
                 self.scheduleDaemonRecycleCheck(delaySeconds: 8)
             }
         }
+
+        self.readerVM.onRecordReadTime = { [weak self] path, seconds in
+            await self?.libraryVM.recordReadTime(path: path, seconds: seconds)
+        }
     }
 
     public func attachHostWindow(_ window: NSWindow) {

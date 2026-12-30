@@ -10,6 +10,8 @@ struct LibraryTableView: View {
     let selectedEntryIds: Set<String>
     let onOpenBook: (LibraryEntry) -> Void
     let onEnhanceBook: (LibraryEntry) -> Void
+    let onToggleStar: (LibraryEntry) -> Void
+    let onEditTags: (LibraryEntry) -> Void
     let onToggleSelect: (String) -> Void
     let onOpenCollection: (LibraryCollection) -> Void
     let onRevealInFinder: (String) -> Void
@@ -115,14 +117,16 @@ struct LibraryTableView: View {
                 .width(min: 130, ideal: 150)
 
                 TableColumn("状态") { entry in
-                    if !entry.missing && entry.pageCount == 0 {
+                    if !ShelfModel.canOpen(entry) && ShelfModel.isVolumeUnmounted(entry) {
+                        StatusPill(text: "外置盘未连接", tint: .secondary)
+                    } else if !entry.missing && entry.pageCount == 0 {
                         StatusPill(text: "已损坏", tint: .orange)
                     } else {
                         let st = ShelfModel.bookStatus(entry: entry, page: entry.lastReadPage)
                         StatusPill(text: st.label, tint: tintColor(st))
                     }
                 }
-                .width(84)
+                .width(min: 88, ideal: 100)
             }
             .contextMenu(forSelectionType: LibraryEntry.ID.self) { ids in
                 selectionContextMenu(ids)
@@ -195,6 +199,8 @@ struct LibraryTableView: View {
         if !entry.missing && entry.pageCount > 0 {
             Button("整本增强…") { onEnhanceBook(entry) }
         }
+        Button(entry.starred ? "取消收藏" : "收藏") { onToggleStar(entry) }
+        Button("编辑标签…") { onEditTags(entry) }
         Button("在 Finder 中显示") { onRevealInFinder(entry.path) }
         Divider()
         Button("新建合集...") { onCreateCollection([entry.id]) }
