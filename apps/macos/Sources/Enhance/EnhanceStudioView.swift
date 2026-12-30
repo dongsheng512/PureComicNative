@@ -267,7 +267,7 @@ public struct EnhanceStudioView: View {
                         Image(systemName: "info.circle.fill")
                             .font(.caption)
                             .foregroundStyle(Color.accentColor)
-                        Text("黑白页重建印刷网点，彩页自动护色回退")
+                        Text("黑白页保留细腻网点并优化黑墨白纸，彩页原生支持")
                             .font(.caption2)
                             .foregroundStyle(.secondary)
                     }

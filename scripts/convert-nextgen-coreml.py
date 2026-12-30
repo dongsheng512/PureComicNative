@@ -37,7 +37,7 @@ MODEL_SPECS: dict[str, dict[str, object]] = {
     "span": {"expected_scale": 2, "desc": "SPAN 2x (2x_ModernSpanimationV1)"},
     "apisr-2x": {"expected_scale": 2, "desc": "APISR RRDB 2x"},
     "apisr-4x": {"expected_scale": 4, "desc": "APISR RRDB 4x"},
-    "mangajanai": {"expected_scale": 2, "desc": "MangaJaNai 1600p 2x (ESRGAN RRDB)"},
+    "mangajanai": {"expected_scale": 2, "desc": "IllustrationJaNai V3detail SPAN_S 2x"},
 }
 
 

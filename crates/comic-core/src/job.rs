@@ -234,8 +234,8 @@ pub fn parse_engine_kind(id: &str) -> AppResult<EngineKind> {
 pub fn model_input_cap(engine: EngineKind, scale: ScaleFactor, preset: QualityPreset) -> u32 {
     match (engine, scale) {
         (EngineKind::MangaJanaiCoreMl, _) => match preset {
-            QualityPreset::Fast => 1280,
-            QualityPreset::Balanced | QualityPreset::Quality => 1600,
+            QualityPreset::Fast => 1920,
+            QualityPreset::Balanced | QualityPreset::Quality => 2560,
         },
         (EngineKind::ApisrCoreMl, ScaleFactor::X4)
         | (EngineKind::RealEsrganCoreMl, _)
@@ -1173,7 +1173,7 @@ mod tests {
                 ScaleFactor::X2,
                 QualityPreset::Fast
             ),
-            1280
+            1920
         );
         assert_eq!(
             model_input_cap(
@@ -1181,7 +1181,7 @@ mod tests {
                 ScaleFactor::X2,
                 QualityPreset::Balanced
             ),
-            1600
+            2560
         );
         assert_eq!(
             model_input_cap(
@@ -1189,7 +1189,7 @@ mod tests {
                 ScaleFactor::X2,
                 QualityPreset::Quality
             ),
-            1600
+            2560
         );
 
         assert_eq!(

@@ -478,11 +478,13 @@ pub fn resolve_apisr_coreml_model() -> Option<PathBuf> {
     resolve_apisr_coreml_model_for_scale(2).or_else(|| resolve_apisr_coreml_model_for_scale(4))
 }
 
-/// MangaJaNai 1600p 2× Core ML（优先 `.mlmodelc`，回退 `.mlpackage`）。
+/// MangaJaNai 2× Core ML（优先 `2x_IllustrationJaNai_V3detail_SPAN_S`，回退旧版 `2x_MangaJaNai_1600p`）。
 pub fn resolve_mangajanai_coreml_model() -> Option<PathBuf> {
     resolve_named_coreml_in_subdir(
         "mangajanai-coreml",
         &[
+            "2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc",
+            "2x_IllustrationJaNai_V3detail_SPAN_S.mlpackage",
             "2x_MangaJaNai_1600p.mlmodelc",
             "2x_MangaJaNai_1600p.mlpackage",
         ],
@@ -674,17 +676,20 @@ mod tests {
         );
 
         let res_sub = tp.join("resources/mangajanai-coreml");
-        std::fs::create_dir_all(res_sub.join("2x_MangaJaNai_1600p.mlmodelc")).unwrap();
+        std::fs::create_dir_all(res_sub.join("2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc"))
+            .unwrap();
         assert_eq!(
             resolve_named_coreml_in_roots(
                 &roots,
                 "mangajanai-coreml",
                 &[
+                    "2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc",
+                    "2x_IllustrationJaNai_V3detail_SPAN_S.mlpackage",
                     "2x_MangaJaNai_1600p.mlmodelc",
                     "2x_MangaJaNai_1600p.mlpackage"
                 ]
             ),
-            Some(res_sub.join("2x_MangaJaNai_1600p.mlmodelc"))
+            Some(res_sub.join("2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc"))
         );
     }
 }

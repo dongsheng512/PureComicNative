@@ -235,7 +235,7 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
                 "rrdb-2x-v1"
             }
         }
-        "mangajanai-coreml" => "1600p-2x-v1",
+        "mangajanai-coreml" => "v3detail-span-2x-v2",
         _ => "anime-2x-v4",
     };
     // 实际解析到的模型文件：请求 n3 而本机只有 n2 时回退推理，键必须反映
@@ -1160,14 +1160,14 @@ mod tests {
         }))
         .unwrap();
         assert!(mj.starts_with("mangajanai-coreml-"), "{mj}");
-        assert!(mj.contains("-s2-n0-c1600-"), "{mj}");
+        assert!(mj.contains("-s2-n0-c2560-"), "{mj}");
         let mj_fast = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("manga-janai".into()),
             preset: Some("fast".into()),
             ..Default::default()
         }))
         .unwrap();
-        assert!(mj_fast.contains("-s2-n0-c1280-"), "{mj_fast}");
+        assert!(mj_fast.contains("-s2-n0-c1920-"), "{mj_fast}");
 
         let apisr_2x = cache_signature(Some(&EnhanceOptionsDto {
             engine: Some("apisr".into()),
@@ -1248,7 +1248,7 @@ mod tests {
                 comic_engines::ScaleFactor::X2,
                 comic_engines::QualityPreset::Balanced
             ),
-            MANGAJANAI_INPUT_SIDE
+            MAX_INPUT_SIDE
         );
         assert_eq!(
             reader_input_cap_for_kind(

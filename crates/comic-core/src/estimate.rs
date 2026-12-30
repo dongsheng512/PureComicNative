@@ -914,11 +914,11 @@ mod tests {
                 ScaleFactor::X2,
                 QualityPreset::Balanced
             ),
-            1600
+            2560
         );
 
-        // 2× modes follow per-model Balanced caps: MangaJaNai 1600 < APISR 1920 < SPAN 2560.
-        assert!(mj_2x.output < apisr_2x.output);
+        // 2× Balanced caps: APISR 1920 < MangaJaNai (V3detail SPAN) 2560 == SPAN 2560.
+        assert_eq!(mj_2x.output, span_2x.output);
         assert!(apisr_2x.output < span_2x.output);
         // 4× APISR matches Real-ESRGAN's 1024 cap and differs from 2× APISR.
         assert_eq!(apisr_4x, esrgan_4x);

@@ -140,35 +140,35 @@ fetch_apisr() {
 }
 
 fetch_mangajanai() {
-  echo "==> [mangajanai] 2x_MangaJaNai_1600p_V1_ESRGAN_90k (CC-BY-NC-4.0, non-commercial)"
+  echo "==> [mangajanai] 2x_IllustrationJaNai_V3detail_SPAN_S_40k (CC-BY-NC-4.0, non-commercial)"
   local out_dir="$ROOT/third_party/mangajanai-coreml"
-  local pkg="$out_dir/2x_MangaJaNai_1600p.mlpackage"
-  local mlc="$out_dir/2x_MangaJaNai_1600p.mlmodelc"
+  local pkg="$out_dir/2x_IllustrationJaNai_V3detail_SPAN_S.mlpackage"
+  local mlc="$out_dir/2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc"
   if [[ -d "$pkg" && -d "$mlc" ]]; then
     echo "already ready: $mlc"
     return 0
   fi
 
-  local pth_name="2x_MangaJaNai_1600p_V1_ESRGAN_90k.pth"
-  local pth="$CACHE/$pth_name"
-  if [[ ! -f "$pth" ]]; then
-    local zip="$CACHE/MangaJaNai_V1_ModelsOnly.zip"
+  local w_name="2x_IllustrationJaNai_V3detail_SPAN_S_40k_fp16.safetensors"
+  local weights="$CACHE/$w_name"
+  if [[ ! -f "$weights" ]]; then
+    local zip="$CACHE/IllustrationJaNai_V3detail.zip"
     download_if_missing \
-      "https://github.com/the-database/MangaJaNai/releases/download/1.0.0/MangaJaNai_V1_ModelsOnly.zip" \
+      "https://github.com/the-database/MangaJaNai/releases/download/3.0.0/IllustrationJaNai_V3detail.zip" \
       "$zip"
-    echo "extracting only $pth_name from zip..."
-    if ! unzip -j -o "$zip" "*${pth_name}" -d "$CACHE"; then
+    echo "extracting only $w_name from zip..."
+    if ! unzip -j -o "$zip" "*${w_name}" -d "$CACHE"; then
       rm -f "$zip"
-      echo "error: failed to unzip $pth_name from $zip" >&2
+      echo "error: failed to unzip $w_name from $zip" >&2
       exit 1
     fi
     rm -f "$zip"
-    if [[ ! -f "$pth" ]]; then
-      echo "error: failed to extract $pth_name" >&2
+    if [[ ! -f "$weights" ]]; then
+      echo "error: failed to extract $w_name" >&2
       exit 1
     fi
   fi
-  convert_model "mangajanai" "$pth" "$out_dir" "2x_MangaJaNai_1600p"
+  convert_model "mangajanai" "$weights" "$out_dir" "2x_IllustrationJaNai_V3detail_SPAN_S"
 }
 
 case "$TARGET" in

@@ -1,10 +1,9 @@
-//! In-process MangaJaNai 1600p 2× via Core ML (macOS) for B&W screentone manga.
+//! In-process MangaJaNai (`2x_IllustrationJaNai_V3detail_SPAN_S`) via Core ML (macOS).
 //!
-//! Includes smart color-page protection: each page reuses `ctx.src_gray` and, when
-//! non-strict-gray, checks `is_monochrome_or_tinted_manga` so yellowed B&W scans
-//! still run through `SLOT_MANGAJANAI`, while color pages (covers / color inserts /
-//! dual-color highlights) are automatically routed to an installed color-preserving
-//! 2× engine in priority order: `APISR 2x` → `SPAN 2x` → `Real-CUGAN 2x` → `Lanczos3`.
+//! Natively preserves fine B&W screentones AND color pages at 0.83 MB / ~465 ms.
+//! For monochrome or yellowed-scan B&W manga pages, applies a gentle safety-guarded
+//! "黑墨白纸" ink/paper levels pull (`y: 18..242 -> 0..255`) so washed-out scans render
+//! with crisp black ink and pure white paper without touching dark/night or low-contrast art.
 
 use crate::coreml_runner::InferContext;
 use crate::tensor_coreml::{self, SLOT_APISR_2X, SLOT_MANGAJANAI, SLOT_SPAN};
@@ -114,6 +113,65 @@ fn infer_color_fallback(
     }
 }
 
+/// Gentle safety-guarded B&W manga "黑墨白纸" levels stretch.
+/// Leaves dark/night scenes, bright washes, and low-contrast pencil pages untouched.
+pub(crate) fn apply_bw_ink_paper_levels(img: &mut RgbImage) {
+    let (w, h) = img.dimensions();
+    if w == 0 || h == 0 {
+        return;
+    }
+    let raw = img.as_raw();
+    let step = if w >= 16 && h >= 16 { 4usize } else { 1usize };
+    let mut hist = [0u32; 256];
+    let mut total = 0u64;
+    let wu = w as usize;
+    let hu = h as usize;
+    for y in (0..hu).step_by(step) {
+        let row = y * wu * 3;
+        for x in (0..wu).step_by(step) {
+            let off = row + x * 3;
+            let luma = (u32::from(raw[off]) * 77
+                + u32::from(raw[off + 1]) * 150
+                + u32::from(raw[off + 2]) * 29)
+                >> 8;
+            hist[luma.min(255) as usize] += 1;
+            total += 1;
+        }
+    }
+    if total == 0 {
+        return;
+    }
+
+    let pct = |q: u64| -> u8 {
+        let target = total.saturating_mul(q) / 100;
+        let mut acc = 0u64;
+        for (i, &cnt) in hist.iter().enumerate() {
+            acc += u64::from(cnt);
+            if acc >= target {
+                return i as u8;
+            }
+        }
+        255
+    };
+    let p5 = pct(5);
+    let p95 = pct(95);
+    if !(p95 >= 220 && p5 <= 55 && p95.saturating_sub(p5) >= 150) {
+        return;
+    }
+
+    let black = if p5 <= 6 { 6.0_f32 } else { 18.0_f32 };
+    let white = if p95 >= 253 { 246.0_f32 } else { 242.0_f32 };
+    let scale = 255.0_f32 / (white - black);
+    let mut lut = [0u8; 256];
+    for (v, entry) in lut.iter_mut().enumerate() {
+        let mapped = ((v as f32 - black) * scale).round().clamp(0.0, 255.0);
+        *entry = mapped as u8;
+    }
+    for b in img.as_mut().iter_mut() {
+        *b = lut[*b as usize];
+    }
+}
+
 fn infer_rgb(
     rgb: &RgbImage,
     ctx: InferContext,
@@ -128,10 +186,19 @@ fn infer_rgb(
             rgb.width(),
             rgb.height(),
         );
-    if !is_manga_gray {
+    let mut out = if !is_manga_gray
+        && paths::resolve_mangajanai_coreml_model()
+            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().contains("1600p")))
+            .unwrap_or(false)
+    {
         return infer_color_fallback(rgb, ctx.blend, cancel);
+    } else {
+        tensor_coreml::enhance_rgb(SLOT_MANGAJANAI, SCALE, "MangaJaNai", rgb, ctx.blend, cancel)?
+    };
+    if is_manga_gray {
+        apply_bw_ink_paper_levels(&mut out);
     }
-    tensor_coreml::enhance_rgb(SLOT_MANGAJANAI, SCALE, "MangaJaNai", rgb, ctx.blend, cancel)
+    Ok(out)
 }
 
 #[derive(Clone)]
@@ -170,10 +237,10 @@ impl UpscaleEngine for MangaJanaiCoreMlEngine {
                 id: LABEL.into(),
                 available: true,
                 detail: format!(
-                    "Core ML 就绪（彩页自动护色）· {}",
+                    "Core ML 就绪（V3detail 精细网点 · 黑墨白纸）· {}",
                     self.model_path.display()
                 ),
-                version: Some("mangajanai-1600p-2x".into()),
+                version: Some("v3detail-span-2x".into()),
                 threads: None,
                 mode: Some("Core ML".into()),
                 is_mock: false,
@@ -181,7 +248,7 @@ impl UpscaleEngine for MangaJanaiCoreMlEngine {
             EngineAvailability::MissingBinary => EngineStatus {
                 id: LABEL.into(),
                 available: false,
-                detail: "未找到 MangaJaNai Core ML 模型（2x_MangaJaNai_1600p）".into(),
+                detail: "未找到 MangaJaNai Core ML 模型（2x_IllustrationJaNai_V3detail_SPAN_S）".into(),
                 version: None,
                 threads: None,
                 mode: None,
@@ -277,8 +344,58 @@ mod tests {
     }
 
     #[test]
+    fn bw_ink_paper_levels_stretches_washed_scans_and_guards_dark_or_light() {
+        // Washed-out B&W page: p5=20, p95=245, midtone=128
+        let mut washed = RgbImage::new(64, 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let v = if y < 16 {
+                    20
+                } else if y < 48 {
+                    128
+                } else {
+                    245
+                };
+                washed.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        apply_bw_ink_paper_levels(&mut washed);
+        assert!(washed.get_pixel(0, 0).0[0] <= 4);
+        assert_eq!(washed.get_pixel(0, 60).0[0], 255);
+        let mid = washed.get_pixel(0, 32).0[0];
+        assert!((115..=135).contains(&mid), "unexpected midtone {mid}");
+
+        // Dark/night scene: must remain untouched
+        let mut dark = RgbImage::new(32, 32);
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let v = if y < 16 { 10 } else { 120 };
+                dark.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        let dark_orig = dark.clone();
+        apply_bw_ink_paper_levels(&mut dark);
+        assert_eq!(dark.as_raw(), dark_orig.as_raw());
+
+        // Bright low-contrast scene: must remain untouched
+        let mut light = RgbImage::new(32, 32);
+        for y in 0..32u32 {
+            for x in 0..32u32 {
+                let v = if y < 16 { 140 } else { 250 };
+                light.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        let light_orig = light.clone();
+        apply_bw_ink_paper_levels(&mut light);
+        assert_eq!(light.as_raw(), light_orig.as_raw());
+    }
+
+    #[test]
     fn color_page_preserves_color_and_scales_2x() {
         let _guard = tensor_coreml::test_lock();
+        if let Some(model) = smoke_model_path() {
+            MangaJanaiCoreMlEngine::new(model).load().unwrap();
+        }
         let img = RgbImage::from_pixel(64, 48, Rgb([220, 40, 60]));
         assert!(!crate::jpeg_encode::is_gray_rgb(
             img.as_raw(),
@@ -307,11 +424,14 @@ mod tests {
     #[cfg(target_os = "macos")]
     fn smoke_model_path() -> Option<PathBuf> {
         let candidates = [
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(
+                "../../third_party/mangajanai-coreml/2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc",
+            ),
+            PathBuf::from(
+                "/Users/dongsheng/Documents/Code/MyTools/PureComicNative/third_party/mangajanai-coreml/2x_IllustrationJaNai_V3detail_SPAN_S.mlmodelc",
+            ),
             PathBuf::from(env!("CARGO_MANIFEST_DIR"))
                 .join("../../third_party/mangajanai-coreml/2x_MangaJaNai_1600p.mlmodelc"),
-            PathBuf::from(
-                "/Users/dongsheng/Documents/Code/MyTools/PureComicNative/third_party/mangajanai-coreml/2x_MangaJaNai_1600p.mlmodelc",
-            ),
         ];
         candidates.into_iter().find(|p| p.exists())
     }

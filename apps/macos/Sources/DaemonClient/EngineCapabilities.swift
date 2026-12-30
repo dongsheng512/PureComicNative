@@ -100,7 +100,7 @@ public enum EngineCatalog {
             return EngineProfile(
                 id: id,
                 displayName: "MangaJaNai",
-                subtitle: "2× 黑白网点专精 · 彩页自动护色",
+                subtitle: "2× 黑白网点精修 · 黑墨白纸 · 极速",
                 recommended: false,
                 available: info?.available ?? true,
                 detail: info?.detail ?? "",

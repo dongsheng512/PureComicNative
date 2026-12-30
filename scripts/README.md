@@ -55,11 +55,11 @@ Pin：`third_party/animevideo-coreml.pin.json`。`.mlpackage` / `.mlmodelc` 不�
 | --- | --- | --- | --- |
 | `span` | `third_party/span-coreml/2x_ModernSpanimationV1.{mlpackage,mlmodelc}` | **SPAN 2×** 极速原味，黑白与彩漫无暗偏，轻量 ANE 友好 | `MIT` |
 | `apisr` | `third_party/apisr-coreml/{2x,4x}_APISR_RRDB.{mlpackage,mlmodelc}` | **APISR 2×/4×** 彩漫精修，线条锐利无油画感（来自 `v0.1.0` / `v0.2.0`） | `MIT-NC-1.0` |
-| `mangajanai` | `third_party/mangajanai-coreml/2x_MangaJaNai_1600p.{mlpackage,mlmodelc}` | **MangaJaNai 2×** 黑白网点专精（仅从 V1 ModelsOnly zip 提取 1600p 权重并自动清理 zip） | `CC-BY-NC-4.0` |
+| `mangajanai` | `third_party/mangajanai-coreml/2x_IllustrationJaNai_V3detail_SPAN_S.{mlpackage,mlmodelc}` | **MangaJaNai 2×**（V3detail SPAN_S，0.83 MB）保留细腻网点 + 黑墨白纸优化 + 彩页原生支持 | `CC-BY-NC-4.0` |
 
 > **许可提醒**：上述模型权重仅用于**个人学习与非商用场景**，请按需本地下载转换，切勿随仓库或商用产物再分发（尤其是 `APISR` 的 `MIT-NC-1.0` 与 `MangaJaNai` 的 `CC-BY-NC-4.0`）。权重缓存位于 `third_party/.cache/nextgen-coreml/`。
 >
-> **正式打包阵容（Golden 4）**：`package-macos-native.sh` 默认校验并仅打包 `.mlmodelc`（回退 `.mlpackage`）：`apisr-coreml`（2×/4×）、`mangajanai-coreml`（2×）、`span-coreml`（2×）、`realcugan-coreml`（2× 4档去噪）。
+> **正式打包阵容（Golden 3）**：`package-macos-native.sh` 默认校验并仅打包 `.mlmodelc`（回退 `.mlpackage`）：`apisr-coreml`（2×/4×）、`mangajanai-coreml`（2× V3detail SPAN_S）、`span-coreml`（2× ModernSpanimationV1）。
 
 ## 开发与打包
 
