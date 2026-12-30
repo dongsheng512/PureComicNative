@@ -215,8 +215,12 @@ struct BookCardView: View {
                             Button(action: onToggleStar) {
                                 Image(systemName: entry.starred ? "star.fill" : "star")
                                     .font(.system(size: 12, weight: .semibold))
-                                    .foregroundStyle(entry.starred ? Color.yellow : Color.white)
-                                    .coverOverlayCircle(size: 28)
+                                    .foregroundStyle(
+                                        entry.starred
+                                            ? AnyShapeStyle(Color(nsColor: NSColor(srgbRed: 0.96, green: 0.64, blue: 0.06, alpha: 1)))
+                                            : AnyShapeStyle(.primary)
+                                    )
+                                    .coverOverlayCircle(size: 28, style: .frosted)
                             }
                             .buttonStyle(.plain)
                             .help(entry.starred ? "取消收藏" : "收藏")
@@ -230,7 +234,7 @@ struct BookCardView: View {
                                     Image(systemName: "play.fill")
                                         .font(.system(size: 13, weight: .semibold))
                                         .offset(x: 1)
-                                        .coverOverlayCircle(size: 32)
+                                        .coverOverlayCircle(size: 32, style: .accent)
                                 }
                                 .buttonStyle(.plain)
                                 .help("打开阅读")

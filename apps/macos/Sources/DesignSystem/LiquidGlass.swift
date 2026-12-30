@@ -81,9 +81,14 @@ public extension View {
         modifier(HoverHighlightModifier(cornerRadius: 0, isCapsule: true))
     }
 
-    func coverOverlayCircle(size: CGFloat) -> some View {
-        modifier(CoverOverlayCircleModifier(size: size))
+    func coverOverlayCircle(size: CGFloat, style: CoverOverlayButtonStyle = .frosted) -> some View {
+        modifier(CoverOverlayCircleModifier(size: size, style: style))
     }
+}
+
+public enum CoverOverlayButtonStyle: Sendable {
+    case frosted
+    case accent
 }
 
 private struct HoverHighlightModifier: ViewModifier {
@@ -108,22 +113,50 @@ private struct HoverHighlightModifier: ViewModifier {
 }
 
 private struct CoverOverlayCircleModifier: ViewModifier {
+    @Environment(\.colorScheme) private var colorScheme
     let size: CGFloat
+    let style: CoverOverlayButtonStyle
     @State private var isHovered = false
 
     func body(content: Content) -> some View {
-        content
-            .foregroundStyle(.white)
-            .frame(width: size, height: size)
-            .background(Color.black.opacity(isHovered ? 0.78 : 0.60), in: Circle())
-            .overlay(
-                Circle()
-                    .strokeBorder(Color.white.opacity(0.26), lineWidth: 0.75)
-            )
-            .shadow(color: .black.opacity(0.30), radius: 4, y: 1.5)
-            .contentShape(Circle())
-            .animation(.easeOut(duration: 0.12), value: isHovered)
-            .onHover { isHovered = $0 }
+        switch style {
+        case .frosted:
+            let tintOpacity: Double = colorScheme == .dark
+                ? (isHovered ? 0.34 : 0.22)
+                : (isHovered ? 0.56 : 0.42)
+            let tintColor: Color = colorScheme == .dark ? .black : .white
+            let strokeColor: Color = colorScheme == .dark
+                ? Color.white.opacity(isHovered ? 0.34 : 0.22)
+                : Color.white.opacity(isHovered ? 0.92 : 0.78)
+            content
+                .foregroundStyle(.primary)
+                .frame(width: size, height: size)
+                .background(.regularMaterial, in: Circle())
+                .background(tintColor.opacity(tintOpacity), in: Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(strokeColor, lineWidth: 0.75)
+                )
+                .shadow(color: .black.opacity(colorScheme == .dark ? 0.32 : 0.16), radius: 5, y: 2)
+                .scaleEffect(isHovered ? 1.05 : 1.0)
+                .contentShape(Circle())
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .onHover { isHovered = $0 }
+        case .accent:
+            content
+                .foregroundStyle(.white)
+                .frame(width: size, height: size)
+                .background(Color.accentColor.opacity(isHovered ? 1.0 : 0.92), in: Circle())
+                .overlay(
+                    Circle()
+                        .strokeBorder(Color.white.opacity(0.32), lineWidth: 0.75)
+                )
+                .shadow(color: Color.accentColor.opacity(0.34), radius: 6, y: 2)
+                .scaleEffect(isHovered ? 1.06 : 1.0)
+                .contentShape(Circle())
+                .animation(.easeOut(duration: 0.12), value: isHovered)
+                .onHover { isHovered = $0 }
+        }
     }
 }
 

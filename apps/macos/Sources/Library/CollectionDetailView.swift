@@ -407,7 +407,7 @@ private struct CollectionVolumeCardView: View {
                                 Image(systemName: "play.fill")
                                     .font(.system(size: 13, weight: .semibold))
                                     .offset(x: 1)
-                                    .coverOverlayCircle(size: 32)
+                                    .coverOverlayCircle(size: 32, style: .accent)
                             }
                             .buttonStyle(.plain)
                             .help("打开阅读")
