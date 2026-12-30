@@ -84,6 +84,8 @@ extension ReaderRootView {
                     showShortcutsSheet = false
                 } else if showThumbnails {
                     showThumbnails = false
+                } else if vm.showNextVolumePrompt {
+                    vm.dismissNextVolumePrompt()
                 } else if vm.zoomScale > 1.02 {
                     vm.resetZoom()
                 } else if NSApp.keyWindow?.styleMask.contains(.fullScreen) == true {
@@ -104,7 +106,9 @@ extension ReaderRootView {
             ("Shift+Space / Backspace", "上一页"),
             ("Home / End", "首页 / 末页"),
             ("1 / 2 / 3", "单页 / 双页 / 竖读"),
-            ("G", "打开/关闭页面缩略图"),
+            ("G", "打开/关闭缩略图与书签"),
+            ("⌘D", "添加/移除当前页书签"),
+            ("⌘E", "导出当前页"),
             ("⌘⇧A", "一键开启/关闭 AI 增强"),
             ("C（按住）", "临时对比原图"),
             ("⌘+ / ⌘- / 捏合 / 双击", "缩放 / 复位 (⌘0)"),

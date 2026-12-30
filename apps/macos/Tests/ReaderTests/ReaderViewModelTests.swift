@@ -670,4 +670,153 @@ struct ReaderViewModelTests {
         #expect((lightBg + 0.05) / (darkText + 0.05) >= 10.0)
         #expect((lightText + 0.05) / (darkBg + 0.05) >= 10.0)
     }
+
+    @Test("BookReaderPref decodes legacy JSON missing bookmarks, autoCropMargins, and autoDetectWideSpread")
+    func bookReaderPrefDecodesLegacyTier1Fields() throws {
+        let legacyJson = #"{"pageIndex":7,"spread":"single","direction":"ltr","fit":"screen","coverOffset":false}"#
+        let decoded = try JSONDecoder().decode(BookReaderPref.self, from: Data(legacyJson.utf8))
+        #expect(decoded.pageIndex == 7)
+        #expect(decoded.bookmarks == [])
+        #expect(decoded.autoCropMargins == nil)
+        #expect(decoded.autoDetectWideSpread == nil)
+
+        let minimalJson = #"{}"#
+        let minimal = try JSONDecoder().decode(BookReaderPref.self, from: Data(minimalJson.utf8))
+        #expect(minimal.pageIndex == 0)
+        #expect(minimal.spread == .single)
+        #expect(minimal.bookmarks == [])
+        #expect(minimal.autoCropMargins == nil)
+        #expect(minimal.autoDetectWideSpread == nil)
+
+        let populated = BookReaderPref(
+            pageIndex: 3,
+            bookmarks: [1, 5, 9],
+            autoCropMargins: true,
+            autoDetectWideSpread: false
+        )
+        let roundTrip = try JSONDecoder().decode(
+            BookReaderPref.self,
+            from: try JSONEncoder().encode(populated)
+        )
+        #expect(roundTrip == populated)
+    }
+
+    @Test("toggleBookmark and sortedBookmarks persist across pref save and reload")
+    func bookmarkPersistenceAcrossReload() async throws {
+        let prevCrop = UserDefaults.standard.object(forKey: "comic.reader.autoCropMargins")
+        let prevWide = UserDefaults.standard.object(forKey: "comic.reader.autoDetectWideSpread")
+        defer {
+            if let prevCrop { UserDefaults.standard.set(prevCrop, forKey: "comic.reader.autoCropMargins") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.reader.autoCropMargins") }
+            if let prevWide { UserDefaults.standard.set(prevWide, forKey: "comic.reader.autoDetectWideSpread") }
+            else { UserDefaults.standard.removeObject(forKey: "comic.reader.autoDetectWideSpread") }
+        }
+
+        UserDefaults.standard.removeObject(forKey: "comic.reader.autoCropMargins")
+        UserDefaults.standard.removeObject(forKey: "comic.reader.autoDetectWideSpread")
+        #expect(ReaderPrefsStore.loadAutoCropMargins() == false)
+        #expect(ReaderPrefsStore.loadAutoDetectWideSpread() == true)
+
+        let fake = try FakeReaderDaemon(pageCount: 10)
+        let source = "/tmp/fake-bookmarks-\(UUID().uuidString).cbz"
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        await vm.open(entry: nil, sourcePath: source, title: "Bookmarks Book", jobId: nil)
+
+        vm.toggleBookmark(page: 8)
+        vm.toggleBookmark(page: 2)
+        vm.toggleBookmark(page: 5)
+        #expect(vm.sortedBookmarks == [2, 5, 8])
+        #expect(vm.isBookmarked(5) == true)
+        #expect(vm.isBookmarked(1) == false)
+
+        vm.toggleBookmark(page: 5)
+        #expect(vm.sortedBookmarks == [2, 8])
+        #expect(vm.isBookmarked(5) == false)
+
+        vm.autoCropMargins = true
+        vm.autoDetectWideSpread = false
+
+        let reloaded = ReaderViewModel(client: fake)
+        reloaded.aiEnhanceOn = false
+        await reloaded.open(entry: nil, sourcePath: source, title: "Bookmarks Book", jobId: nil)
+        #expect(reloaded.sortedBookmarks == [2, 8])
+        #expect(reloaded.autoCropMargins == true)
+        #expect(reloaded.autoDetectWideSpread == false)
+    }
+
+    @Test("ReaderCollectionContext navigation properties and double-press next volume prompt")
+    func collectionContextAndDoublePressNextVolume() async throws {
+        let vol1 = LibraryEntry(id: "v1", path: "/tmp/v1.cbz", kind: "cbz", title: "Vol 1", pageCount: 3, addedAt: "2026-01-01")
+        let vol2 = LibraryEntry(id: "v2", path: "/tmp/v2.cbz", kind: "cbz", title: "Vol 2", pageCount: 3, addedAt: "2026-01-02")
+        let vol3 = LibraryEntry(id: "v3", path: "/tmp/v3.cbz", kind: "cbz", title: "Vol 3", pageCount: 3, addedAt: "2026-01-03")
+
+        let ctx0 = ReaderCollectionContext(collectionId: "c1", collectionTitle: "Series", volumes: [vol1, vol2, vol3], currentIndex: 0)
+        #expect(ctx0.previousVolume == nil)
+        #expect(ctx0.nextVolume == vol2)
+
+        let ctx1 = ReaderCollectionContext(collectionId: "c1", collectionTitle: "Series", volumes: [vol1, vol2, vol3], currentIndex: 1)
+        #expect(ctx1.previousVolume == vol1)
+        #expect(ctx1.nextVolume == vol3)
+
+        let ctx2 = ReaderCollectionContext(collectionId: "c1", collectionTitle: "Series", volumes: [vol1, vol2, vol3], currentIndex: 2)
+        #expect(ctx2.previousVolume == vol2)
+        #expect(ctx2.nextVolume == nil)
+
+        let fake = try FakeReaderDaemon(pageCount: 3)
+        let vm = ReaderViewModel(client: fake)
+        vm.aiEnhanceOn = false
+        var switchedTo: LibraryEntry?
+        vm.onSwitchVolume = { entry in
+            switchedTo = entry
+        }
+
+        await vm.open(entry: vol1, sourcePath: "/tmp/col-v1-\(UUID().uuidString).cbz", title: "Vol 1", jobId: nil, collectionContext: ctx0)
+        vm.goToPage(2)
+        #expect(vm.showNextVolumePrompt == false)
+
+        // First press at last page reveals prompt without switching yet
+        vm.step(1)
+        #expect(vm.showNextVolumePrompt == true)
+        #expect(switchedTo == nil)
+
+        // Stepping back dismisses prompt
+        vm.step(-1)
+        #expect(vm.showNextVolumePrompt == false)
+
+        // Return to last page and double-press forward to switch
+        vm.goToPage(2)
+        vm.step(1)
+        #expect(vm.showNextVolumePrompt == true)
+        vm.step(1)
+
+        let didSwitch = try await waitUntil {
+            switchedTo == vol2
+        }
+        #expect(didSwitch)
+        #expect(vm.showNextVolumePrompt == false)
+
+        // Final volume has no nextVolume: stepping forward shows toast, not prompt
+        vm.collectionContext = ctx2
+        vm.goToPage(2)
+        vm.step(1)
+        #expect(vm.showNextVolumePrompt == false)
+        #expect(vm.edgeToast == "已是最后一页")
+    }
+
+    @Test("PageExporter.suggestedFileName sanitizes invalid characters and uses 1-based page number")
+    func pageExporterSuggestedFileName() {
+        #expect(
+            PageExporter.suggestedFileName(title: "My: Comic/Vol? *1*", pageIndex: 0, fileExtension: ".JPG")
+                == "My_ Comic_Vol_ _1_p1.jpg"
+        )
+        #expect(
+            PageExporter.suggestedFileName(title: "   ///   ", pageIndex: 11, fileExtension: "")
+                == "page_p12.png"
+        )
+        #expect(
+            PageExporter.suggestedFileName(title: "海贼王 第100卷.", pageIndex: -3, fileExtension: "webp")
+                == "海贼王 第100卷_p1.webp"
+        )
+    }
 }

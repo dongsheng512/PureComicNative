@@ -31,10 +31,8 @@ jobs:
 
       - name: Fetch Core ML models (when absent)
         run: |
-          ./scripts/fetch-realesrgan-coreml.sh
-          ./scripts/fetch-animevideo-coreml.sh
-          pip3 install torch coremltools
-          ./scripts/fetch-realcugan-coreml.sh
+          pip3 install torch spandrel coremltools safetensors
+          ./scripts/fetch-nextgen-coreml.sh all
 
       - name: Build PureComic.app and DMG
         env:

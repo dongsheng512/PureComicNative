@@ -41,7 +41,10 @@ extension ReaderRootView {
                         get: { vm.coverOffset },
                         set: { vm.setCoverOffset($0) }
                     ))
+                    Toggle("跨页图自动独显", isOn: $vm.autoDetectWideSpread)
                 }
+
+                Toggle("自动裁白边", isOn: $vm.autoCropMargins)
             }
 
             if vm.viewMode == .page {

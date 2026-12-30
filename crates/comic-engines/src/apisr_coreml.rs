@@ -3,9 +3,9 @@
 //! scale if only one of 2× / 4× is present.
 
 use crate::coreml_runner::InferContext;
-use crate::tensor_coreml::{self, SLOT_APISR_2X, SLOT_APISR_4X};
+use crate::tensor_coreml::{self, SLOT_APISR_2X, SLOT_APISR_4X, SLOT_MANGAJANAI};
 use crate::{
-    resolve_apisr_coreml_model_for_scale, EngineAvailability, EngineError, EngineKind,
+    paths, resolve_apisr_coreml_model_for_scale, EngineAvailability, EngineError, EngineKind,
     EngineStatus, EnhanceBatchRequest, EnhanceBatchResult, GpuInfo, ScaleFactor, UpscaleEngine,
 };
 use async_trait::async_trait;
@@ -57,6 +57,15 @@ pub(crate) fn select_apisr_scale_and_path(
     (inferred_scale, fallback_path.to_path_buf())
 }
 
+pub(crate) fn should_route_bw_to_mangajanai(
+    scale: u8,
+    hybrid_bw: bool,
+    is_manga_gray: bool,
+    has_mangajanai: bool,
+) -> bool {
+    scale == 2 && hybrid_bw && is_manga_gray && has_mangajanai
+}
+
 fn slot_for_scale(scale: u8) -> i32 {
     if scale == 4 {
         SLOT_APISR_4X
@@ -71,6 +80,47 @@ fn infer_rgb_2x(
     cancel: &CancellationToken,
 ) -> Result<RgbImage, EngineError> {
     tensor_coreml::enhance_rgb(SLOT_APISR_2X, 2, "APISR 2x", rgb, ctx.blend, cancel)
+}
+
+fn infer_rgb_2x_with_hybrid(
+    rgb: &RgbImage,
+    ctx: InferContext,
+    cancel: &CancellationToken,
+    hybrid_bw: bool,
+) -> Result<RgbImage, EngineError> {
+    if cancel.is_cancelled() {
+        return Err(EngineError::Cancelled);
+    }
+    if hybrid_bw {
+        let mj_path = paths::resolve_mangajanai_coreml_model();
+        let is_manga_gray = ctx.src_gray
+            || crate::jpeg_encode::is_monochrome_or_tinted_manga(
+                rgb.as_raw(),
+                rgb.width(),
+                rgb.height(),
+            );
+        if should_route_bw_to_mangajanai(2, hybrid_bw, is_manga_gray, mj_path.is_some()) {
+            let path = mj_path.expect("checked is_some");
+            info!(
+                model = %path.display(),
+                w = rgb.width(),
+                h = rgb.height(),
+                "apisr-coreml hybrid B&W routing to MangaJaNai 2x"
+            );
+            tensor_coreml::load(SLOT_MANGAJANAI, &path, "MangaJaNai")?;
+            let mut out = tensor_coreml::enhance_rgb(
+                SLOT_MANGAJANAI,
+                2,
+                "MangaJaNai",
+                rgb,
+                ctx.blend,
+                cancel,
+            )?;
+            crate::mangajanai_coreml::apply_bw_ink_paper_levels(&mut out);
+            return Ok(out);
+        }
+    }
+    infer_rgb_2x(rgb, ctx, cancel)
 }
 
 fn infer_rgb_4x(
@@ -188,9 +238,11 @@ impl UpscaleEngine for ApisrCoreMlEngine {
         req: EnhanceBatchRequest,
         cancel: CancellationToken,
     ) -> Result<EnhanceBatchResult, EngineError> {
-        let requested_scale = match &req {
+        let (requested_scale, hybrid_bw) = match &req {
             EnhanceBatchRequest::SingleFile { params, .. }
-            | EnhanceBatchRequest::Directory { params, .. } => params.scale.as_u8(),
+            | EnhanceBatchRequest::Directory { params, .. } => {
+                (params.scale.as_u8(), params.hybrid_bw)
+            }
         };
         let (effective_scale, path) = self.resolve_for_request(requested_scale);
         if effective_scale != requested_scale {
@@ -201,14 +253,12 @@ impl UpscaleEngine for ApisrCoreMlEngine {
                 "apisr-coreml requested scale not installed; falling back"
             );
         }
-        let infer_fn: fn(
-            &RgbImage,
-            InferContext,
-            &CancellationToken,
-        ) -> Result<RgbImage, EngineError> = if effective_scale == 4 {
-            infer_rgb_4x
-        } else {
-            infer_rgb_2x
+        let infer_fn = move |rgb: &RgbImage, ctx: InferContext, cancel: &CancellationToken| {
+            if effective_scale == 4 {
+                infer_rgb_4x(rgb, ctx, cancel)
+            } else {
+                infer_rgb_2x_with_hybrid(rgb, ctx, cancel, hybrid_bw)
+            }
         };
         crate::coreml_runner::run_coreml_batch(
             LABEL,
@@ -256,6 +306,15 @@ mod tests {
         );
         // Neither resolved -> infers scale from fallback filename
         assert_eq!(select_apisr_scale_and_path(2, None, None, &p4), (4, p4));
+    }
+
+    #[test]
+    fn hybrid_bw_routing_gate() {
+        assert!(should_route_bw_to_mangajanai(2, true, true, true));
+        assert!(!should_route_bw_to_mangajanai(4, true, true, true));
+        assert!(!should_route_bw_to_mangajanai(2, false, true, true));
+        assert!(!should_route_bw_to_mangajanai(2, true, false, true));
+        assert!(!should_route_bw_to_mangajanai(2, true, true, false));
     }
 
     #[cfg(target_os = "macos")]

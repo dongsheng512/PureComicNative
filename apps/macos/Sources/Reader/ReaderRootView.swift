@@ -213,6 +213,11 @@ public struct ReaderRootView: View {
                         .frame(height: 28)
                 }
                 Spacer()
+                if vm.showNextVolumePrompt, let nextVol = vm.collectionContext?.nextVolume {
+                    nextVolumePromptPill(nextVol)
+                        .padding(.bottom, vm.isChromeHidden ? 24 : 10)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
                 if !vm.isChromeHidden && vm.totalPages > 0 {
                     progressHud
                         .padding(.bottom, 20)
@@ -396,6 +401,48 @@ public struct ReaderRootView: View {
         .background {
             keyboardShortcutsLayer
         }
+    }
+
+    private func nextVolumePromptPill(_ nextVol: LibraryEntry) -> some View {
+        HStack(spacing: 6) {
+            Button {
+                Task { await vm.switchToVolume(nextVol) }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "arrow.right.circle.fill")
+                        .font(.system(size: 13.5, weight: .semibold))
+                    Text("继续下一卷：\(nextVol.title)")
+                        .font(.system(size: 12.5, weight: .semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .padding(.leading, 12)
+                .padding(.trailing, 4)
+                .frame(height: 30)
+                .contentShape(Capsule())
+                .hoverCapsuleHighlight()
+            }
+            .buttonStyle(.plain)
+
+            Button {
+                withAnimation(.easeOut(duration: 0.16)) {
+                    vm.dismissNextVolumePrompt()
+                }
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10.5, weight: .bold))
+                    .foregroundStyle(vm.bgPreset.onDark ? Color.white.opacity(0.75) : vm.bgPreset.hudForeground.opacity(0.65))
+                    .frame(width: 24, height: 24)
+                    .contentShape(Circle())
+                    .hoverCapsuleHighlight()
+            }
+            .buttonStyle(.plain)
+            .help("关闭提示 (Esc)")
+            .padding(.trailing, 4)
+        }
+        .frame(maxWidth: 420)
+        .frame(height: 36)
+        .readerAdaptiveGlassCapsule(onDark: vm.bgPreset.onDark, interactive: true, accentTint: true)
     }
 
     private var compareOriginalBadgeText: String {

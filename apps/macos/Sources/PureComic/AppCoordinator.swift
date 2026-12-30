@@ -91,9 +91,16 @@ public final class AppCoordinator {
 
         self.libraryVM.onOpenBook = { [weak self] entry, sourcePath, title, jobId in
             guard let self else { return }
+            let context = self.makeCollectionContext(for: entry)
             self.releaseTransientMemoryForReader()
             self.transitionToReader()
-            await self.readerVM.open(entry: entry, sourcePath: sourcePath, title: title, jobId: jobId)
+            await self.readerVM.open(
+                entry: entry,
+                sourcePath: sourcePath,
+                title: title,
+                jobId: jobId,
+                collectionContext: context
+            )
         }
 
         self.libraryVM.onEnhanceBook = { [weak self] entry in
@@ -117,10 +124,49 @@ public final class AppCoordinator {
 
         self.enhanceVM.onOpenOutput = { [weak self] outputPath, title, jobId in
             guard let self else { return }
+            let matchedEntry = self.libraryVM.entries.first {
+                $0.outputPath == outputPath || $0.path == outputPath
+            }
+            let context = self.makeCollectionContext(for: matchedEntry)
             self.showJobsPopover = false
             self.releaseTransientMemoryForReader()
             self.transitionToReader()
-            await self.readerVM.open(entry: nil, sourcePath: outputPath, title: title, jobId: jobId)
+            await self.readerVM.open(
+                entry: nil,
+                sourcePath: outputPath,
+                title: title,
+                jobId: jobId,
+                collectionContext: context
+            )
+        }
+
+        self.readerVM.onSwitchVolume = { [weak self] targetEntry in
+            guard let self else { return }
+            let prevSource = self.readerVM.sourcePath
+            let prevPage = UInt32(max(0, self.readerVM.pageIndex))
+            let prevShouldTouch = !prevSource.isEmpty
+            let sourcePath: String
+            if !targetEntry.missing {
+                sourcePath = targetEntry.path
+            } else if let out = targetEntry.outputPath, !out.isEmpty {
+                sourcePath = out
+            } else {
+                sourcePath = targetEntry.path
+            }
+            let context = self.makeCollectionContext(for: targetEntry)
+            if prevShouldTouch {
+                let client = self.client
+                Task {
+                    try? await client.touchLibrary(path: prevSource, page: prevPage)
+                }
+            }
+            await self.readerVM.open(
+                entry: targetEntry,
+                sourcePath: sourcePath,
+                title: targetEntry.title,
+                jobId: targetEntry.jobId,
+                collectionContext: context
+            )
         }
 
         self.enhanceVM.onNavigateToJobs = { [weak self] in
@@ -147,6 +193,24 @@ public final class AppCoordinator {
         if !window.styleMask.contains(.fullScreen) {
             window.contentMinSize = route == .reader ? Self.readerMinSize : Self.libraryMinSize
         }
+    }
+
+    private func makeCollectionContext(for entry: LibraryEntry?) -> ReaderCollectionContext? {
+        guard let entry,
+              let collection = libraryVM.collections.first(where: { $0.entryIds.contains(entry.id) }) else {
+            return nil
+        }
+        let byId = Dictionary(uniqueKeysWithValues: libraryVM.entries.map { ($0.id, $0) })
+        let volumes = collection.entryIds.compactMap { byId[$0] }
+        guard let currentIndex = volumes.firstIndex(where: { $0.id == entry.id }) else {
+            return nil
+        }
+        return ReaderCollectionContext(
+            collectionId: collection.id,
+            collectionTitle: collection.title,
+            volumes: volumes,
+            currentIndex: currentIndex
+        )
     }
 
     private func transitionToReader() {

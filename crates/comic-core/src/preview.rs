@@ -74,6 +74,8 @@ pub struct EnhanceOptionsDto {
     pub gpu_id: Option<i32>,
     pub engine: Option<String>,
     pub cugan_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hybrid_bw: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -122,6 +124,9 @@ pub(crate) fn options_from_dto(dto: Option<EnhanceOptionsDto>) -> AppResult<Enha
     };
     if let Some(cm) = dto.cugan_model {
         o.cugan_model = cm;
+    }
+    if let Some(hb) = dto.hybrid_bw {
+        o.hybrid_bw = hb;
     }
     Ok(o)
 }

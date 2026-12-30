@@ -4,11 +4,46 @@ import DesignSystem
 import Foundation
 import Observation
 
+public struct ReaderCollectionContext: Sendable, Equatable {
+    public let collectionId: String
+    public let collectionTitle: String
+    public let volumes: [LibraryEntry]
+    public let currentIndex: Int
+
+    public init(
+        collectionId: String,
+        collectionTitle: String,
+        volumes: [LibraryEntry],
+        currentIndex: Int
+    ) {
+        self.collectionId = collectionId
+        self.collectionTitle = collectionTitle
+        self.volumes = volumes
+        self.currentIndex = currentIndex
+    }
+
+    public var nextVolume: LibraryEntry? {
+        let next = currentIndex + 1
+        guard volumes.indices.contains(next) else { return nil }
+        return volumes[next]
+    }
+
+    public var previousVolume: LibraryEntry? {
+        let prev = currentIndex - 1
+        guard volumes.indices.contains(prev) else { return nil }
+        return volumes[prev]
+    }
+}
+
 @MainActor
 @Observable
 public final class ReaderViewModel {
     public let client: any ReaderDaemonServing
     public var onBackToLibrary: (() async -> Void)?
+    public var onSwitchVolume: ((LibraryEntry) async -> Void)?
+
+    public var collectionContext: ReaderCollectionContext?
+    public var showNextVolumePrompt: Bool = false
 
     public var sourcePath: String = ""
     public var bookTitle: String = ""
@@ -21,6 +56,28 @@ public final class ReaderViewModel {
     public var direction: ReadDirection = .ltr
     public var fitMode: FitMode = .screen
     public var coverOffset: Bool = false
+
+    public var bookmarks: Set<Int> = []
+    public var sortedBookmarks: [Int] { bookmarks.sorted() }
+
+    public var autoCropMargins: Bool {
+        didSet {
+            guard !isRestoringBookPrefs else { return }
+            ReaderPrefsStore.saveAutoCropMargins(autoCropMargins)
+            if !sourcePath.isEmpty {
+                saveCurrentPref()
+            }
+        }
+    }
+    public var autoDetectWideSpread: Bool {
+        didSet {
+            guard !isRestoringBookPrefs else { return }
+            ReaderPrefsStore.saveAutoDetectWideSpread(autoDetectWideSpread)
+            if !sourcePath.isEmpty {
+                saveCurrentPref()
+            }
+        }
+    }
 
     public var bgPreset: ReaderBgId {
         didSet { ReaderPrefsStore.saveBg(bgPreset) }
@@ -138,6 +195,7 @@ public final class ReaderViewModel {
     var inFlightAiSignature: String = ""
     var needsAiResyncAfterInFlight = false
     var isRestoringBookAiPref = false
+    var isRestoringBookPrefs = false
     var isApplyingAiConfig = false
     var bookAiEngineId: String?
     var bookAiScale: Int?
@@ -154,6 +212,8 @@ public final class ReaderViewModel {
         self.enhanceScale = ReaderPrefsStore.loadEnhanceScale()
         self.enhanceNoise = ReaderPrefsStore.loadEnhanceNoise()
         self.webtoonMaxWidth = ReaderPrefsStore.loadWebtoonMaxWidth()
+        self.autoCropMargins = ReaderPrefsStore.loadAutoCropMargins()
+        self.autoDetectWideSpread = ReaderPrefsStore.loadAutoDetectWideSpread()
     }
 
     public var totalPages: Int {
@@ -269,7 +329,8 @@ public final class ReaderViewModel {
         entry: LibraryEntry?,
         sourcePath: String,
         title: String,
-        jobId: String?
+        jobId: String?,
+        collectionContext: ReaderCollectionContext? = nil
     ) async {
         sessionGeneration &+= 1
         let sessionGen = sessionGeneration
@@ -297,14 +358,21 @@ public final class ReaderViewModel {
         self.bookTitle = title
         self.jobId = jobId
         self.shouldTouchLibrary = (entry != nil)
+        self.collectionContext = collectionContext
+        self.showNextVolumePrompt = false
 
         let savedPref = ReaderPrefsStore.loadBookPref(source: sourcePath)
+        self.isRestoringBookPrefs = true
         self.spread = savedPref.spread
         self.direction = savedPref.direction
         self.fitMode = savedPref.fit
         self.coverOffset = savedPref.coverOffset
         self.hasExplicitViewPref = (savedPref.view != nil)
         self.viewMode = savedPref.view ?? .page
+        self.bookmarks = Set(savedPref.bookmarks.filter { $0 >= 0 })
+        self.autoCropMargins = savedPref.autoCropMargins ?? ReaderPrefsStore.loadAutoCropMargins()
+        self.autoDetectWideSpread = savedPref.autoDetectWideSpread ?? ReaderPrefsStore.loadAutoDetectWideSpread()
+        self.isRestoringBookPrefs = false
         self.zoomScale = 1.0
         self.isChromeHidden = false
         self.showOriginalComparison = false
@@ -444,6 +512,7 @@ public final class ReaderViewModel {
         }
         guard aligned != pageIndex || visibleImages.isEmpty else { return }
         if aligned != pageIndex {
+            showNextVolumePrompt = false
             lastNavigationDir = aligned < pageIndex ? -1 : 1
             lastPageTurnAt = Date()
         }
@@ -465,10 +534,57 @@ public final class ReaderViewModel {
             coverOffset: coverOffset
         )
         if next != pageIndex {
+            showNextVolumePrompt = false
             goToPage(next)
         } else if totalPages > 0 {
-            showEdgeToast(dir < 0 ? "已是第一页" : "已是最后一页")
+            if dir > 0, let nextVol = collectionContext?.nextVolume {
+                if showNextVolumePrompt {
+                    Task { [weak self] in
+                        await self?.switchToVolume(nextVol)
+                    }
+                } else {
+                    showNextVolumePrompt = true
+                }
+            } else {
+                if dir < 0 {
+                    showNextVolumePrompt = false
+                }
+                showEdgeToast(dir < 0 ? "已是第一页" : "已是最后一页")
+            }
         }
+    }
+
+    public func switchToVolume(_ entry: LibraryEntry) async {
+        showNextVolumePrompt = false
+        saveCurrentPref()
+        if let onSwitchVolume {
+            await onSwitchVolume(entry)
+        }
+    }
+
+    public func dismissNextVolumePrompt() {
+        showNextVolumePrompt = false
+    }
+
+    public func isBookmarked(_ page: Int) -> Bool {
+        bookmarks.contains(page)
+    }
+
+    public func toggleBookmark(page: Int? = nil) {
+        let target = page ?? pageIndex
+        guard target >= 0 else { return }
+        if bookmarks.contains(target) {
+            bookmarks.remove(target)
+            showEdgeToast("已移除书签 · 第 \(target + 1) 页")
+        } else {
+            bookmarks.insert(target)
+            showEdgeToast("已添加书签 · 第 \(target + 1) 页")
+        }
+        saveCurrentPref()
+    }
+
+    public func exportCurrentPage() {
+        PageExporter.exportCurrentPage(from: self)
     }
 
     public func stepVisual(left: Bool) {
@@ -592,6 +708,8 @@ public final class ReaderViewModel {
         let closingPage = UInt32(max(0, pageIndex))
         let touchNeeded = shouldTouchLibrary && !closingSource.isEmpty
         let wasEnhancing = isEnhancing
+        showNextVolumePrompt = false
+        collectionContext = nil
         saveCurrentPref()
 
         // Start route fade + window resize immediately on the first frame;

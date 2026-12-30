@@ -143,6 +143,94 @@ public enum ReaderNavigation {
         return alignIndex(cur + normalizedDir * step, spread: spread, total: total, coverOffset: coverOffset)
     }
 
+    /// Build double-page spreads for `total` pages.
+    /// - Any page index in `widePages` stands alone (`[i]`).
+    /// - When `coverOffset == true`, page 0 stands alone (even if not in `widePages`).
+    /// - Non-wide portrait pages pair up naturally and re-pair cleanly right after any wide page.
+    public static func buildSpreads(
+        total: Int,
+        coverOffset: Bool = false,
+        widePages: Set<Int> = []
+    ) -> [[Int]] {
+        guard total > 0 else { return [] }
+        var spreads: [[Int]] = []
+        spreads.reserveCapacity((total + 1) / 2 + widePages.count)
+        var i = 0
+        while i < total {
+            if widePages.contains(i) || (coverOffset && i == 0) {
+                spreads.append([i])
+                i += 1
+            } else if i + 1 < total && !widePages.contains(i + 1) {
+                spreads.append([i, i + 1])
+                i += 2
+            } else {
+                spreads.append([i])
+                i += 1
+            }
+        }
+        return spreads
+    }
+
+    /// Align `index` to the leading page of its spread, keeping wide pages alone.
+    public static func alignIndex(
+        _ index: Int,
+        spread: SpreadMode,
+        total: Int,
+        coverOffset: Bool = false,
+        widePages: Set<Int>
+    ) -> Int {
+        guard total > 0 else { return 0 }
+        let clamped = min(max(0, index), total - 1)
+        if spread != .double || widePages.isEmpty {
+            return alignIndex(clamped, spread: spread, total: total, coverOffset: coverOffset)
+        }
+        let spreads = buildSpreads(total: total, coverOffset: coverOffset, widePages: widePages)
+        guard let found = spreads.first(where: { $0.contains(clamped) }), let first = found.first else {
+            return clamped
+        }
+        return first
+    }
+
+    /// Visible page indexes for the current spread, keeping wide pages alone.
+    public static func visiblePageIndexes(
+        index: Int,
+        spread: SpreadMode,
+        total: Int,
+        coverOffset: Bool = false,
+        widePages: Set<Int>
+    ) -> [Int] {
+        guard total > 0 else { return [] }
+        let clamped = min(max(0, index), total - 1)
+        if spread != .double || widePages.isEmpty {
+            return visiblePageIndexes(index: clamped, spread: spread, total: total, coverOffset: coverOffset)
+        }
+        let spreads = buildSpreads(total: total, coverOffset: coverOffset, widePages: widePages)
+        return spreads.first(where: { $0.contains(clamped) }) ?? [clamped]
+    }
+
+    /// Step forward (`dir >= 0`) or backward (`dir < 0`) by one spread or page, keeping wide pages alone.
+    public static func stepIndex(
+        index: Int,
+        dir: Int,
+        spread: SpreadMode,
+        total: Int,
+        coverOffset: Bool = false,
+        widePages: Set<Int>
+    ) -> Int {
+        guard total > 0 else { return 0 }
+        let clamped = min(max(0, index), total - 1)
+        if spread != .double || widePages.isEmpty {
+            return stepIndex(index: clamped, dir: dir, spread: spread, total: total, coverOffset: coverOffset)
+        }
+        let normalizedDir = dir >= 0 ? 1 : -1
+        let spreads = buildSpreads(total: total, coverOffset: coverOffset, widePages: widePages)
+        guard let pos = spreads.firstIndex(where: { $0.contains(clamped) }) else {
+            return clamped
+        }
+        let targetPos = min(max(0, pos + normalizedDir), spreads.count - 1)
+        return spreads[targetPos][0]
+    }
+
     /// Translate a 3-way mode selection (`single` / `double` / `webtoon`) into view, optional spread, and aligned page index.
     /// Entering `webtoon` preserves the user's previous `spread` choice (`spread: nil`).
     public static func readingModeTarget(

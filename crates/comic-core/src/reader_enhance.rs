@@ -261,10 +261,11 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
     let mut h = crate::image_io::digest_bytes(model_tag.as_bytes());
     h.truncate(8);
     let tta = if opts.tta { "t" } else { "" };
+    let hbw = if opts.hybrid_bw { "-hbw" } else { "" };
     let scale = opts.scale.as_u8();
     let cap = reader_input_cap_for_kind(engine_kind, opts.scale, opts.preset);
     Ok(format!(
-        "{engine}-{model}-m{h}-s{scale}-n{}{tta}-c{cap}-t{READER_TILE}-j-b2",
+        "{engine}-{model}-m{h}-s{scale}-n{}{tta}-c{cap}-t{READER_TILE}-j-b2{hbw}",
         opts.noise
     ))
 }
@@ -1277,6 +1278,34 @@ mod tests {
         let p2 = reader_engine_params(&opts_4x);
         assert_eq!(p2.scale, comic_engines::ScaleFactor::X2);
         assert_eq!(p2.input_max_side, Some(APISR_2X_INPUT_SIDE));
+    }
+
+    #[test]
+    fn hybrid_bw_appends_hbw_suffix_only_when_enabled() {
+        let base = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(2),
+            ..Default::default()
+        }))
+        .unwrap();
+        let off = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(2),
+            hybrid_bw: Some(false),
+            ..Default::default()
+        }))
+        .unwrap();
+        let on = cache_signature(Some(&EnhanceOptionsDto {
+            engine: Some("apisr-coreml".into()),
+            scale: Some(2),
+            hybrid_bw: Some(true),
+            ..Default::default()
+        }))
+        .unwrap();
+        assert_eq!(base, off);
+        assert!(base.ends_with("-j-b2"), "{base}");
+        assert_eq!(on, format!("{base}-hbw"));
+        assert!(on.ends_with("-j-b2-hbw"), "{on}");
     }
 
     #[test]

@@ -204,6 +204,18 @@ struct PureComicApp: App {
                         coordinator.readerVM.setReadingMode(.webtoon)
                     }
                     .keyboardShortcut("3", modifiers: .command)
+
+                    Divider()
+
+                    Button("添加/移除书签") {
+                        coordinator.readerVM.toggleBookmark()
+                    }
+                    .keyboardShortcut("d", modifiers: .command)
+
+                    Button("导出当前页…") {
+                        coordinator.readerVM.exportCurrentPage()
+                    }
+                    .keyboardShortcut("e", modifiers: .command)
                 }
             }
         }

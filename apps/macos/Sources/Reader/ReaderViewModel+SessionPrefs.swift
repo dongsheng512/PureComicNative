@@ -35,7 +35,10 @@ extension ReaderViewModel {
             coverOffset: coverOffset,
             aiEngineId: bookAiEngineId,
             aiScale: bookAiScale,
-            aiNoise: bookAiNoise
+            aiNoise: bookAiNoise,
+            bookmarks: bookmarks.sorted(),
+            autoCropMargins: autoCropMargins,
+            autoDetectWideSpread: autoDetectWideSpread
         )
         ReaderPrefsStore.saveBookPref(pref, source: sourcePath)
     }

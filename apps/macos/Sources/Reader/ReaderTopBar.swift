@@ -70,12 +70,47 @@ extension ReaderRootView {
                                     .frame(width: 1, height: 14)
                                     .padding(.horizontal, 2)
 
-                                Text(vm.bookTitle)
-                                    .font(.system(size: 12.5, weight: .medium))
-                                    .lineLimit(1)
-                                    .truncationMode(.tail)
-                                    .frame(maxWidth: 190, alignment: .leading)
-                                    .padding(.horizontal, 8)
+                                if let ctx = vm.collectionContext, !ctx.volumes.isEmpty {
+                                    Menu {
+                                        Text(ctx.collectionTitle)
+                                        Divider()
+                                        ForEach(Array(ctx.volumes.enumerated()), id: \.element.id) { idx, vol in
+                                            Button {
+                                                Task { await vm.switchToVolume(vol) }
+                                            } label: {
+                                                if idx == ctx.currentIndex {
+                                                    Label("\(idx + 1). \(vol.title)", systemImage: "checkmark")
+                                                } else {
+                                                    Text("\(idx + 1). \(vol.title)")
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(vm.bookTitle)
+                                                .font(.system(size: 12.5, weight: .medium))
+                                                .lineLimit(1)
+                                                .truncationMode(.tail)
+                                            Image(systemName: "chevron.down")
+                                                .font(.system(size: 9, weight: .bold))
+                                                .foregroundStyle(vm.bgPreset.onDark ? Color.white.opacity(0.70) : vm.bgPreset.hudForeground.opacity(0.60))
+                                        }
+                                        .frame(maxWidth: 190, alignment: .leading)
+                                        .padding(.horizontal, 8)
+                                        .frame(height: 28)
+                                        .contentShape(Capsule())
+                                    }
+                                    .menuStyle(.borderlessButton)
+                                    .menuIndicator(.hidden)
+                                    .help("切换合集「\(ctx.collectionTitle)」中的卷目")
+                                } else {
+                                    Text(vm.bookTitle)
+                                        .font(.system(size: 12.5, weight: .medium))
+                                        .lineLimit(1)
+                                        .truncationMode(.tail)
+                                        .frame(maxWidth: 190, alignment: .leading)
+                                        .padding(.horizontal, 8)
+                                }
                             }
                         }
                         .padding(.horizontal, 4)
@@ -84,8 +119,36 @@ extension ReaderRootView {
 
                         Spacer()
 
-                        // Trailing unified adaptive glass capsule: Thumbnails | Settings | AI | Full Screen
+                        // Trailing unified adaptive glass capsule: Bookmark | Export | Thumbnails | Settings | AI | Full Screen
                         HStack(spacing: 2) {
+                            let bookmarked = vm.isBookmarked(vm.pageIndex)
+                            Button {
+                                vm.toggleBookmark()
+                                wakeChrome()
+                            } label: {
+                                Image(systemName: bookmarked ? "bookmark.fill" : "bookmark")
+                                    .font(.system(size: 13, weight: .medium))
+                                    .foregroundStyle(bookmarked ? (vm.bgPreset.onDark ? Color(nsColor: .systemCyan) : Color.accentColor) : vm.bgPreset.hudForeground)
+                                    .frame(width: 30, height: 28)
+                                    .contentShape(Capsule())
+                                    .hoverCapsuleHighlight()
+                            }
+                            .buttonStyle(.plain)
+                            .help(bookmarked ? "移除书签 (⌘D)" : "添加书签 (⌘D)")
+
+                            Button {
+                                vm.exportCurrentPage()
+                                wakeChrome()
+                            } label: {
+                                Image(systemName: "square.and.arrow.up")
+                                    .font(.system(size: 12.5, weight: .medium))
+                                    .frame(width: 30, height: 28)
+                                    .contentShape(Capsule())
+                                    .hoverCapsuleHighlight()
+                            }
+                            .buttonStyle(.plain)
+                            .help("导出当前页 (⌘E)")
+
                             Button {
                                 withAnimation(.spring(response: 0.28, dampingFraction: 0.86)) {
                                     showThumbnails.toggle()

@@ -89,6 +89,9 @@ public struct BookReaderPref: Codable, Sendable, Equatable {
     public var aiEngineId: String?
     public var aiScale: Int?
     public var aiNoise: Int?
+    public var bookmarks: [Int]
+    public var autoCropMargins: Bool?
+    public var autoDetectWideSpread: Bool?
 
     public init(
         pageIndex: Int = 0,
@@ -99,7 +102,10 @@ public struct BookReaderPref: Codable, Sendable, Equatable {
         coverOffset: Bool = false,
         aiEngineId: String? = nil,
         aiScale: Int? = nil,
-        aiNoise: Int? = nil
+        aiNoise: Int? = nil,
+        bookmarks: [Int] = [],
+        autoCropMargins: Bool? = nil,
+        autoDetectWideSpread: Bool? = nil
     ) {
         self.pageIndex = pageIndex
         self.spread = spread
@@ -110,6 +116,40 @@ public struct BookReaderPref: Codable, Sendable, Equatable {
         self.aiEngineId = aiEngineId
         self.aiScale = aiScale
         self.aiNoise = aiNoise
+        self.bookmarks = bookmarks
+        self.autoCropMargins = autoCropMargins
+        self.autoDetectWideSpread = autoDetectWideSpread
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case pageIndex
+        case spread
+        case direction
+        case fit
+        case view
+        case coverOffset
+        case aiEngineId
+        case aiScale
+        case aiNoise
+        case bookmarks
+        case autoCropMargins
+        case autoDetectWideSpread
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.pageIndex = try c.decodeIfPresent(Int.self, forKey: .pageIndex) ?? 0
+        self.spread = try c.decodeIfPresent(SpreadMode.self, forKey: .spread) ?? .single
+        self.direction = try c.decodeIfPresent(ReadDirection.self, forKey: .direction) ?? .ltr
+        self.fit = try c.decodeIfPresent(FitMode.self, forKey: .fit) ?? .screen
+        self.view = try c.decodeIfPresent(ReaderViewMode.self, forKey: .view)
+        self.coverOffset = try c.decodeIfPresent(Bool.self, forKey: .coverOffset) ?? false
+        self.aiEngineId = try c.decodeIfPresent(String.self, forKey: .aiEngineId)
+        self.aiScale = try c.decodeIfPresent(Int.self, forKey: .aiScale)
+        self.aiNoise = try c.decodeIfPresent(Int.self, forKey: .aiNoise)
+        self.bookmarks = try c.decodeIfPresent([Int].self, forKey: .bookmarks) ?? []
+        self.autoCropMargins = try c.decodeIfPresent(Bool.self, forKey: .autoCropMargins)
+        self.autoDetectWideSpread = try c.decodeIfPresent(Bool.self, forKey: .autoDetectWideSpread)
     }
 }
 
@@ -122,6 +162,8 @@ public enum ReaderPrefsStore {
     private static let scaleKey = "comic.enhanceScale"
     private static let noiseKey = "comic.enhanceNoise"
     private static let webtoonWidthKey = "comic.reader.webtoonWidth"
+    private static let autoCropKey = "comic.reader.autoCropMargins"
+    private static let autoDetectWideKey = "comic.reader.autoDetectWideSpread"
 
     private static func normalizedKey(_ source: String) -> String {
         source.replacingOccurrences(of: "\\", with: "/")
@@ -215,6 +257,25 @@ public enum ReaderPrefsStore {
 
     public static func saveWebtoonMaxWidth(_ width: CGFloat) {
         UserDefaults.standard.set(Double(min(1400, max(480, width))), forKey: webtoonWidthKey)
+    }
+
+    public static func loadAutoCropMargins() -> Bool {
+        UserDefaults.standard.bool(forKey: autoCropKey)
+    }
+
+    public static func saveAutoCropMargins(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: autoCropKey)
+    }
+
+    public static func loadAutoDetectWideSpread() -> Bool {
+        guard UserDefaults.standard.object(forKey: autoDetectWideKey) != nil else {
+            return true
+        }
+        return UserDefaults.standard.bool(forKey: autoDetectWideKey)
+    }
+
+    public static func saveAutoDetectWideSpread(_ enabled: Bool) {
+        UserDefaults.standard.set(enabled, forKey: autoDetectWideKey)
     }
 
     /// Import legacy Tauri `comic.reader.prefs` JSON (either a direct map or a wrapper object).

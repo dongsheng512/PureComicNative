@@ -243,6 +243,9 @@ pub struct EnhanceParams {
     /// Use fast single-pass baseline JPEG encoding for temporary reader cache files.
     #[serde(default)]
     pub fast_cache_encode: bool,
+    /// Optional APISR 2× hybrid B&W routing to MangaJaNai (`V3detail_SPAN_S`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hybrid_bw: bool,
 }
 
 impl Default for EnhanceParams {
@@ -262,6 +265,7 @@ impl Default for EnhanceParams {
             cugan_model: None,
             input_max_side: None,
             fast_cache_encode: false,
+            hybrid_bw: false,
         }
     }
 }

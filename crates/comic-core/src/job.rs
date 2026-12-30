@@ -191,6 +191,8 @@ pub struct EnhanceOptions {
     pub gpu_id: Option<i32>,
     #[serde(default)]
     pub cugan_model: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hybrid_bw: bool,
 }
 
 impl Default for EnhanceOptions {
@@ -204,6 +206,7 @@ impl Default for EnhanceOptions {
             tile_size: None,
             gpu_id: None,
             cugan_model: "se".into(),
+            hybrid_bw: false,
         }
     }
 }
@@ -302,6 +305,7 @@ impl EnhanceOptions {
             },
             input_max_side: None,
             fast_cache_encode: false,
+            hybrid_bw: self.hybrid_bw,
         }
     }
 

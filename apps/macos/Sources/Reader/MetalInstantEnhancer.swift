@@ -3,19 +3,76 @@ import CoreGraphics
 import Foundation
 import Metal
 
+/// Lightweight real-time color adjustments applied via Metal compute shader.
+public struct ReaderColorFilter: Codable, Sendable, Equatable {
+    /// Paper whitening / yellowing neutralization (`0.0...1.0`).
+    public var deyellow: Float
+    /// Midtone contrast multiplier around 0.5 (`0.8...1.4`).
+    public var contrast: Float
+    /// Power-law gamma adjustment (`0.7...1.4`).
+    public var gamma: Float
+    /// Warm night reading tint reducing blue channel (`0.0...1.0`).
+    public var warmNight: Float
+
+    public init(
+        deyellow: Float = 0.0,
+        contrast: Float = 1.0,
+        gamma: Float = 1.0,
+        warmNight: Float = 0.0
+    ) {
+        self.deyellow = deyellow
+        self.contrast = contrast
+        self.gamma = gamma
+        self.warmNight = warmNight
+    }
+
+    public var isIdentity: Bool {
+        abs(deyellow) < 1e-4
+            && abs(contrast - 1.0) < 1e-4
+            && abs(gamma - 1.0) < 1e-4
+            && abs(warmNight) < 1e-4
+    }
+
+    public static let identity = ReaderColorFilter()
+
+    fileprivate var clamped: ReaderColorFilter {
+        ReaderColorFilter(
+            deyellow: min(max(deyellow, 0.0), 1.0),
+            contrast: min(max(contrast, 0.8), 1.4),
+            gamma: min(max(gamma, 0.7), 1.4),
+            warmNight: min(max(warmNight, 0.0), 1.0)
+        )
+    }
+}
+
 /// Hardware-accelerated (~5-15ms) Metal compute shader providing an instant
 /// contrast-adaptive line-art sharpening & deblur preview while full Core ML
 /// super-resolution runs asynchronously in the background.
 public final class MetalInstantEnhancer: @unchecked Sendable {
     public static let shared = MetalInstantEnhancer()
 
+    private struct ColorFilterUniforms {
+        var deyellow: Float
+        var contrast: Float
+        var gamma: Float
+        var warmNight: Float
+    }
+
     private let device: MTLDevice?
     private let queue: MTLCommandQueue?
     private let pipeline: MTLComputePipelineState?
+    private let colorFilterPipeline: MTLComputePipelineState?
 
     private static let shaderSource = """
     #include <metal_stdlib>
     using namespace metal;
+
+    struct ColorFilterUniforms {
+        float deyellow;
+        float contrast;
+        float gamma;
+        float warmNight;
+    };
 
     inline float luma601(float3 c) {
         return dot(c, float3(0.299f, 0.587f, 0.114f));
@@ -83,6 +140,55 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
 
         outTex.write(float4(sharpened, c4.a), gid);
     }
+
+    kernel void comic_color_filter(
+        texture2d<float, access::read> inTex [[texture(0)]],
+        texture2d<float, access::write> outTex [[texture(1)]],
+        constant ColorFilterUniforms &u [[buffer(0)]],
+        uint2 gid [[thread_position_in_grid]]
+    ) {
+        uint w = inTex.get_width();
+        uint h = inTex.get_height();
+        if (gid.x >= w || gid.y >= h) {
+            return;
+        }
+
+        float4 c4 = inTex.read(gid);
+        float3 c = c4.rgb;
+
+        // 1. Paper whitening / yellowing neutralization on bright warm pixels
+        if (u.deyellow > 0.0f) {
+            float l = luma601(c);
+            float rbDiff = c.r - c.b;
+            float brightMask = smoothstep(0.60f, 0.92f, l);
+            float yellowMask = smoothstep(0.0f, 0.06f, rbDiff);
+            float strength = u.deyellow * brightMask * yellowMask;
+            float targetWhite = max(max(c.r, c.g), l);
+            float3 neutral = float3(targetWhite);
+            c = mix(c, neutral, clamp(strength * 0.85f, 0.0f, 1.0f));
+            float lift = u.deyellow * brightMask * 0.04f;
+            c = saturate(c + lift);
+        }
+
+        // 2. Power-law gamma adjustment
+        if (abs(u.gamma - 1.0f) > 1e-4f) {
+            c = pow(max(c, float3(0.0f)), float3(u.gamma));
+        }
+
+        // 3. Contrast adjustment around mid-gray 0.5
+        if (abs(u.contrast - 1.0f) > 1e-4f) {
+            c = saturate((c - 0.5f) * u.contrast + 0.5f);
+        }
+
+        // 4. Warm night tint (reduces blue channel with gentle green softening)
+        if (u.warmNight > 0.0f) {
+            float wn = clamp(u.warmNight, 0.0f, 1.0f);
+            float3 gain = float3(1.0f, 1.0f - wn * 0.12f, 1.0f - wn * 0.32f);
+            c = saturate(c * gain);
+        }
+
+        outTex.write(float4(c, c4.a), gid);
+    }
     """
 
     private init() {
@@ -94,11 +200,17 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
             self.device = nil
             self.queue = nil
             self.pipeline = nil
+            self.colorFilterPipeline = nil
             return
         }
         self.device = dev
         self.queue = q
         self.pipeline = pso
+        if let filterFn = lib.makeFunction(name: "comic_color_filter") {
+            self.colorFilterPipeline = try? dev.makeComputePipelineState(function: filterFn)
+        } else {
+            self.colorFilterPipeline = nil
+        }
     }
 
     public var isAvailable: Bool {
@@ -110,11 +222,64 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
     /// and preserves 8-bit grayscale output when the source image is grayscale.
     public func enhance(cgImage: CGImage) -> CGImage? {
         guard let device, let queue, let pipeline else { return nil }
+        let inputIsGray = (cgImage.bitsPerPixel == 8 && cgImage.colorSpace?.model == .monochrome)
+        return runCompute(
+            cgImage: cgImage,
+            device: device,
+            queue: queue,
+            pipeline: pipeline,
+            preserveGrayOutput: inputIsGray,
+            configureEncoder: nil
+        )
+    }
+
+    /// Apply lightweight real-time color adjustments via Metal compute.
+    /// Returns `cgImage` directly with zero GPU work when `filter.isIdentity`.
+    /// When `deyellow > 0` or `warmNight > 0`, outputs RGB so color tinting is preserved.
+    public func applyColorFilter(cgImage: CGImage, filter: ReaderColorFilter) -> CGImage? {
+        if filter.isIdentity {
+            return cgImage
+        }
+        guard let device, let queue, let colorFilterPipeline else { return nil }
+        let clamped = filter.clamped
+        var uniforms = ColorFilterUniforms(
+            deyellow: clamped.deyellow,
+            contrast: clamped.contrast,
+            gamma: clamped.gamma,
+            warmNight: clamped.warmNight
+        )
+        guard let uniformBuf = device.makeBuffer(
+            bytes: &uniforms,
+            length: MemoryLayout<ColorFilterUniforms>.stride,
+            options: .storageModeShared
+        ) else {
+            return nil
+        }
+        let inputIsGray = (cgImage.bitsPerPixel == 8 && cgImage.colorSpace?.model == .monochrome)
+        let preserveGray = inputIsGray && clamped.deyellow <= 1e-4 && clamped.warmNight <= 1e-4
+        return runCompute(
+            cgImage: cgImage,
+            device: device,
+            queue: queue,
+            pipeline: colorFilterPipeline,
+            preserveGrayOutput: preserveGray
+        ) { encoder in
+            encoder.setBuffer(uniformBuf, offset: 0, index: 0)
+        }
+    }
+
+    private func runCompute(
+        cgImage: CGImage,
+        device: MTLDevice,
+        queue: MTLCommandQueue,
+        pipeline: MTLComputePipelineState,
+        preserveGrayOutput: Bool,
+        configureEncoder: ((MTLComputeCommandEncoder) -> Void)?
+    ) -> CGImage? {
         let width = cgImage.width
         let height = cgImage.height
         guard width > 0, height > 0 else { return nil }
 
-        let inputIsGray = (cgImage.bitsPerPixel == 8 && cgImage.colorSpace?.model == .monochrome)
         let rawRowBytes = width * 4
         let align = max(1, device.minimumLinearTextureAlignment(for: .rgba8Unorm))
         let bytesPerRow = ((rawRowBytes + align - 1) / align) * align
@@ -193,6 +358,7 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
             encoder.setComputePipelineState(pipeline)
             encoder.setTexture(inTex, index: 0)
             encoder.setTexture(outTex, index: 1)
+            configureEncoder?(encoder)
 
             let tgW = min(16, pipeline.threadExecutionWidth)
             let tgH = max(1, min(16, pipeline.maxTotalThreadsPerThreadgroup / tgW))
@@ -205,7 +371,7 @@ public final class MetalInstantEnhancer: @unchecked Sendable {
             cmdBuf.waitUntilCompleted()
             guard cmdBuf.status == .completed else { return nil }
 
-            if inputIsGray {
+            if preserveGrayOutput {
                 let outByteCount = rawRowBytes * height
                 var outBytes = [UInt8](repeating: 0, count: outByteCount)
                 outBytes.withUnsafeMutableBytes { buf in
