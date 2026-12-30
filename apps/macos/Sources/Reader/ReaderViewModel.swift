@@ -591,14 +591,16 @@ public final class ReaderViewModel {
         let closingSource = sourcePath
         let closingPage = UInt32(max(0, pageIndex))
         let touchNeeded = shouldTouchLibrary && !closingSource.isEmpty
-        if isEnhancing {
-            try? await client.cancelReaderEnhance()
-        }
-        smartWindow.restoreIfNeeded(window: hostWindow)
+        let wasEnhancing = isEnhancing
         saveCurrentPref()
-        if touchNeeded {
-            try? await client.touchLibrary(path: closingSource, page: closingPage)
+
+        // Start route fade + window resize immediately on the first frame;
+        // if no coordinator handler is attached (e.g. unit test), restore directly.
+        if onBackToLibrary == nil {
+            smartWindow.restoreIfNeeded(window: hostWindow)
         }
+        await onBackToLibrary?()
+
         originalFiles.removeAll()
         originalImages.removeAll()
         enhancedFiles.removeAll()
@@ -614,11 +616,17 @@ public final class ReaderViewModel {
         inFlightAiSignature = ""
         needsAiResyncAfterInFlight = false
         MemoryPressureHelper.reclaimMallocPages()
+
         let client = self.client
         Task {
+            if wasEnhancing {
+                try? await client.cancelReaderEnhance()
+            }
+            if touchNeeded {
+                try? await client.touchLibrary(path: closingSource, page: closingPage)
+            }
             try? await client.unloadReaderModels()
         }
-        await onBackToLibrary?()
     }
 
 }

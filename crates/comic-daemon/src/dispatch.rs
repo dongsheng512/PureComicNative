@@ -85,6 +85,20 @@ struct CollectionDissolveParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct CollectionSetCoverParams {
+    id: String,
+    entry_id: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct CollectionSetOrderParams {
+    id: String,
+    entry_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct ValidateExternalOpenPathParams {
     path: String,
 }
@@ -215,6 +229,8 @@ pub const ALL_RPC_METHODS: &[&str] = &[
     "library.collection.move_entry",
     "library.collection.rename",
     "library.collection.dissolve",
+    "library.collection.set_cover",
+    "library.collection.set_order",
     "job.create",
     "job.retry",
     "job.probe_resume",
@@ -281,6 +297,12 @@ pub fn validate_request_params(method: &str, params: Value) -> Result<(), RpcErr
         "library.collection.rename" => parse_params::<CollectionRenameParams>(params).map(|_| ()),
         "library.collection.dissolve" => {
             parse_params::<CollectionDissolveParams>(params).map(|_| ())
+        }
+        "library.collection.set_cover" => {
+            parse_params::<CollectionSetCoverParams>(params).map(|_| ())
+        }
+        "library.collection.set_order" => {
+            parse_params::<CollectionSetOrderParams>(params).map(|_| ())
         }
         "system.validate_external_open_path" => {
             parse_params::<ValidateExternalOpenPathParams>(params).map(|_| ())
@@ -414,6 +436,24 @@ pub async fn dispatch(
                 .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
             Ok(json!({ "ok": true }))
         }
+        "library.collection.set_cover" => {
+            let p: CollectionSetCoverParams = parse_params(params)?;
+            tokio::task::spawn_blocking(move || {
+                scheduler.set_library_collection_cover(&p.id, p.entry_id.as_deref())
+            })
+            .await
+            .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
+            Ok(json!({ "ok": true }))
+        }
+        "library.collection.set_order" => {
+            let p: CollectionSetOrderParams = parse_params(params)?;
+            tokio::task::spawn_blocking(move || {
+                scheduler.set_library_collection_order(&p.id, &p.entry_ids)
+            })
+            .await
+            .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
+            Ok(json!({ "ok": true }))
+        }
         "system.validate_external_open_path" => {
             let p: ValidateExternalOpenPathParams = parse_params(params)?;
             let normalized = open_paths::normalize_open_path(&p.path)
@@ -467,7 +507,7 @@ pub async fn dispatch(
             let p: EstimateDiskUsageParams = parse_params(params)?;
             let engine = match p.engine.as_deref() {
                 Some(id) if !id.trim().is_empty() => comic_core::job::parse_engine_kind(id)?,
-                _ => comic_engines::EngineKind::RealCuganCoreMl,
+                _ => comic_engines::EngineKind::ApisrCoreMl,
             };
             let est_params = comic_core::estimate::EstimateParams {
                 scale: p.scale,

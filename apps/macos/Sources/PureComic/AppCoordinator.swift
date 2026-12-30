@@ -1,3 +1,4 @@
+import AppKit
 import DaemonClient
 import DesignSystem
 import Enhance
@@ -5,6 +6,7 @@ import Foundation
 import Library
 import Observation
 import Reader
+import SwiftUI
 
 public enum AppRoute: Equatable, Sendable {
     case library
@@ -44,7 +46,10 @@ public final class AppCoordinator {
     public var isSearchExpanded: Bool = false
 
     public var appearance: AppAppearance {
-        didSet { appearance.save() }
+        didSet {
+            appearance.save()
+            appearance.applyToApp()
+        }
     }
     public var language: AppLanguage {
         didSet { language.save() }
@@ -56,10 +61,20 @@ public final class AppCoordinator {
     public var restartCount: Int = 0
     public var daemonStatusText: String = "正在启动守护进程..."
 
+    public weak var hostWindow: NSWindow?
+
+    private static let libraryWindowSizeKey = "comic.window.size.library"
+    private static let readerWindowSizeKey = "comic.window.size.reader"
+    private static let libraryMinSize = CGSize(width: 900, height: 600)
+    private static let readerMinSize = CGSize(width: 480, height: 420)
+    private var libraryWindowSize: CGSize?
+    private var readerWindowSize: CGSize?
+
     private var eventTask: Task<Void, Never>?
     private var idleRecycleLoopTask: Task<Void, Never>?
     private var scheduledRecycleTask: Task<Void, Never>?
     private var deferredEnhanceUnloadTask: Task<Void, Never>?
+    private var libraryRefreshAfterTransitionTask: Task<Void, Never>?
     private var pendingOpenURLs: [URL] = []
     private var isStarted = false
 
@@ -71,11 +86,13 @@ public final class AppCoordinator {
         self.enhanceVM = EnhanceViewModel(client: client)
         self.appearance = AppAppearance.load()
         self.language = AppLanguage.load()
+        self.libraryWindowSize = Self.loadWindowSize(forKey: Self.libraryWindowSizeKey)
+        self.readerWindowSize = Self.loadWindowSize(forKey: Self.readerWindowSizeKey)
 
         self.libraryVM.onOpenBook = { [weak self] entry, sourcePath, title, jobId in
             guard let self else { return }
             self.releaseTransientMemoryForReader()
-            self.route = .reader
+            self.transitionToReader()
             await self.readerVM.open(entry: entry, sourcePath: sourcePath, title: title, jobId: jobId)
         }
 
@@ -102,7 +119,7 @@ public final class AppCoordinator {
             guard let self else { return }
             self.showJobsPopover = false
             self.releaseTransientMemoryForReader()
-            self.route = .reader
+            self.transitionToReader()
             await self.readerVM.open(entry: nil, sourcePath: outputPath, title: title, jobId: jobId)
         }
 
@@ -112,14 +129,109 @@ public final class AppCoordinator {
 
         self.readerVM.onBackToLibrary = { [weak self] in
             guard let self else { return }
-            self.route = .library
-            await self.libraryVM.loadLibrary()
-            self.scheduleDaemonRecycleCheck(delaySeconds: 8)
+            let smartSaved = self.readerVM.smartWindow.takeSavedFrame()
+            self.transitionToLibrary(smartSavedFrame: smartSaved)
+            self.libraryRefreshAfterTransitionTask?.cancel()
+            self.libraryRefreshAfterTransitionTask = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .milliseconds(260))
+                guard !Task.isCancelled, let self, self.route == .library else { return }
+                await self.libraryVM.loadLibrary()
+                self.scheduleDaemonRecycleCheck(delaySeconds: 8)
+            }
         }
+    }
+
+    public func attachHostWindow(_ window: NSWindow) {
+        guard hostWindow !== window else { return }
+        hostWindow = window
+        if !window.styleMask.contains(.fullScreen) {
+            window.contentMinSize = route == .reader ? Self.readerMinSize : Self.libraryMinSize
+        }
+    }
+
+    private func transitionToReader() {
+        libraryRefreshAfterTransitionTask?.cancel()
+        libraryRefreshAfterTransitionTask = nil
+        let window = hostWindow ?? readerVM.hostWindow
+        if let window, !window.styleMask.contains(.fullScreen) {
+            libraryWindowSize = window.frame.size
+            Self.saveWindowSize(window.frame.size, forKey: Self.libraryWindowSizeKey)
+            window.contentMinSize = Self.readerMinSize
+        }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            self.route = .reader
+        }
+        if let window, !window.styleMask.contains(.fullScreen), let targetSize = readerWindowSize {
+            let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+                ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            let targetFrame = WindowTransitionMath.anchoredFrame(
+                for: targetSize,
+                from: window.frame,
+                visibleFrame: visible,
+                minSize: Self.readerMinSize
+            )
+            WindowTransitionAnimator.animate(window, to: targetFrame)
+        }
+    }
+
+    private func transitionToLibrary(smartSavedFrame: CGRect?) {
+        let window = hostWindow ?? readerVM.hostWindow
+        var targetFrame: CGRect?
+        if let window, !window.styleMask.contains(.fullScreen) {
+            if smartSavedFrame == nil && readerVM.fitMode != .smart {
+                readerWindowSize = window.frame.size
+                Self.saveWindowSize(window.frame.size, forKey: Self.readerWindowSizeKey)
+            }
+            let visible = (window.screen ?? NSScreen.main)?.visibleFrame
+                ?? CGRect(x: 0, y: 0, width: 1440, height: 900)
+            if let saved = smartSavedFrame {
+                targetFrame = WindowTransitionMath.anchoredFrame(
+                    for: saved.size,
+                    from: window.frame,
+                    visibleFrame: visible,
+                    minSize: Self.libraryMinSize
+                )
+            } else if let libSize = libraryWindowSize {
+                targetFrame = WindowTransitionMath.anchoredFrame(
+                    for: libSize,
+                    from: window.frame,
+                    visibleFrame: visible,
+                    minSize: Self.libraryMinSize
+                )
+            }
+        }
+        withAnimation(.easeInOut(duration: 0.22)) {
+            self.route = .library
+        }
+        if let window, !window.styleMask.contains(.fullScreen) {
+            if let targetFrame, WindowTransitionMath.isSignificantlyDifferent(window.frame, targetFrame) {
+                WindowTransitionAnimator.animate(window, to: targetFrame) { [weak self, weak window] in
+                    guard self?.route == .library else { return }
+                    window?.contentMinSize = Self.libraryMinSize
+                }
+            } else {
+                window.contentMinSize = Self.libraryMinSize
+            }
+        }
+    }
+
+    private static func saveWindowSize(_ size: CGSize, forKey key: String) {
+        guard size.width >= 320, size.height >= 320 else { return }
+        UserDefaults.standard.set([Double(size.width), Double(size.height)], forKey: key)
+    }
+
+    private static func loadWindowSize(forKey key: String) -> CGSize? {
+        guard let arr = UserDefaults.standard.array(forKey: key) as? [Double],
+              arr.count == 2,
+              arr[0] >= 320, arr[1] >= 320 else {
+            return nil
+        }
+        return CGSize(width: arr[0], height: arr[1])
     }
 
     public func start() async {
         guard !isStarted else { return }
+        appearance.applyToApp()
         do {
             try await client.start()
             daemonPid = await client.currentPid()
@@ -163,6 +275,8 @@ public final class AppCoordinator {
         scheduledRecycleTask = nil
         deferredEnhanceUnloadTask?.cancel()
         deferredEnhanceUnloadTask = nil
+        libraryRefreshAfterTransitionTask?.cancel()
+        libraryRefreshAfterTransitionTask = nil
         daemonPid = nil
     }
 

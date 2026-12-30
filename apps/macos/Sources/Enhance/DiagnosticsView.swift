@@ -55,22 +55,54 @@ public struct DiagnosticsView: View {
                     if let report = vm.doctorReport {
                         LabeledContent("核心版本", value: report.appVersion)
                         LabeledContent("系统平台", value: "\(report.os) / \(report.arch) (\(report.hostTarget))")
-                        LabeledContent("工作目录", value: report.workRoot)
+                        LabeledContent("工作目录") {
+                            HStack(spacing: 6) {
+                                Text(report.workRoot)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Button("打开") {
+                                    NSWorkspace.shared.open(URL(fileURLWithPath: report.workRoot))
+                                }
+                                .controlSize(.mini)
+                            }
+                        }
                         if let free = report.freeWorkBytes {
                             LabeledContent("工作盘剩余", value: EnhanceFormatters.formatBytes(free))
                         }
                     }
                 }
 
-                if let report = vm.doctorReport {
-                    Section("超分引擎与硬件") {
-                        LabeledContent("默认引擎", value: report.engine.id)
-                        LabeledContent("详情", value: report.engine.detail)
-                        LabeledContent("并发线程", value: "\(report.enhanceMode) · -j \(report.waifu2xJobs)")
-                        LabeledContent("UnRAR 支持", value: report.unrarFound ? (report.unrarBinary ?? "已找到") : "未安装")
-                        ForEach(report.gpus) { gpu in
-                            LabeledContent("GPU #\(gpu.id)", value: gpu.name)
+                Section("AI 超分模型 (Golden 3)") {
+                    ForEach(vm.engineProfiles) { eng in
+                        HStack(spacing: 8) {
+                            Circle()
+                                .fill(eng.available ? Color.green : Color.red)
+                                .frame(width: 7, height: 7)
+                            Text(eng.displayName)
+                                .font(.callout.weight(.medium))
+                            Text(eng.sceneTag)
+                                .font(.caption2.weight(.medium))
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1.5)
+                                .background(Color.primary.opacity(0.06), in: Capsule())
+                                .foregroundStyle(.secondary)
+                            Spacer()
+                            Text(eng.scalesLabel)
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Text(eng.available ? "已就绪" : "未安装")
+                                .font(.caption)
+                                .foregroundStyle(eng.available ? Color.green : Color.red)
                         }
+                    }
+
+                    if let report = vm.doctorReport {
+                        ForEach(report.gpus) { gpu in
+                            LabeledContent("计算设备 #\(gpu.id)", value: gpu.name)
+                        }
+                        LabeledContent("UnRAR 支持", value: report.unrarFound ? (report.unrarBinary ?? "已找到") : "未安装")
                     }
                 }
 
@@ -128,11 +160,25 @@ public struct DiagnosticsView: View {
                         }
                     }
                 }
+
+                Section("关于 PureComic") {
+                    LabeledContent("版本") {
+                        let shortVer = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String
+                        Text(shortVer ?? vm.doctorReport?.appVersion ?? "1.0.0")
+                            .monospacedDigit()
+                            .foregroundStyle(.secondary)
+                    }
+                    LabeledContent("技术架构", value: "macOS 原生 SwiftUI + Rust Core ML")
+                    LabeledContent("超分模型", value: "APISR RRDB · IllustrationJaNai V3detail · SPAN")
+                }
             }
             .formStyle(.grouped)
         }
         .task {
             await vm.refreshDoctor()
+            if vm.engines.isEmpty {
+                await vm.loadInitialStudioData()
+            }
         }
     }
 

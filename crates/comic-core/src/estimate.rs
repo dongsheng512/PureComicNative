@@ -73,7 +73,7 @@ impl Default for EstimateParams {
     fn default() -> Self {
         Self {
             scale: 2,
-            engine: EngineKind::RealCuganCoreMl,
+            engine: EngineKind::ApisrCoreMl,
             image_format: ImageFormat::Jpeg,
             output_max_side: None,
             jpeg_quality: 92,
@@ -538,7 +538,9 @@ mod tests {
             164,
             &cfg_with_cap(4096),
         );
-        assert!(b.output < uncapped.output / 2);
+        // Default APISR 2× Balanced caps input at 1920 (3840px out) vs 3200px export:
+        // (3200 / 3840)^2 ≈ 0.694 < 0.75.
+        assert!(b.output < uncapped.output * 3 / 4);
     }
 
     #[test]

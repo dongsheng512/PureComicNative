@@ -100,6 +100,22 @@ extension DaemonClient {
         )
     }
 
+    public func setLibraryCollectionCover(id: String, entryId: String?) async throws {
+        _ = try await call(
+            method: "library.collection.set_cover",
+            params: CollectionSetCoverParams(id: id, entryId: entryId),
+            as: OkResult.self
+        )
+    }
+
+    public func setLibraryCollectionOrder(id: String, entryIds: [String]) async throws {
+        _ = try await call(
+            method: "library.collection.set_order",
+            params: CollectionSetOrderParams(id: id, entryIds: entryIds),
+            as: OkResult.self
+        )
+    }
+
     public func validateExternalOpenPath(_ path: String) async throws -> String {
         let res = try await call(
             method: "system.validate_external_open_path",

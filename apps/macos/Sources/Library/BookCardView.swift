@@ -1,45 +1,54 @@
+import AppKit
 import DaemonClient
 import DesignSystem
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct BookCardView: View {
     let entry: LibraryEntry
     let collections: [LibraryCollection]
     let isSelectionMode: Bool
     let isSelected: Bool
+    let draggedSelectionIds: [String]
     let onOpen: () -> Void
     let onEnhance: (() -> Void)?
-    let onToggleSelect: () -> Void
+    let onSelectWithModifiers: (_ command: Bool, _ shift: Bool) -> Void
     let onRevealInFinder: () -> Void
     let onCreateCollection: () -> Void
     let onAddToCollection: (String) -> Void
+    let onDropToCreateCollection: ([String]) -> Void
     let onRemove: () -> Void
 
     @State private var isHovering = false
+    @State private var isBookDropTargeted = false
 
     init(
         entry: LibraryEntry,
         collections: [LibraryCollection],
         isSelectionMode: Bool,
         isSelected: Bool,
+        draggedSelectionIds: [String] = [],
         onOpen: @escaping () -> Void,
         onEnhance: (() -> Void)? = nil,
-        onToggleSelect: @escaping () -> Void,
+        onSelectWithModifiers: @escaping (_ command: Bool, _ shift: Bool) -> Void,
         onRevealInFinder: @escaping () -> Void,
         onCreateCollection: @escaping () -> Void,
         onAddToCollection: @escaping (String) -> Void,
+        onDropToCreateCollection: @escaping ([String]) -> Void = { _ in },
         onRemove: @escaping () -> Void
     ) {
         self.entry = entry
         self.collections = collections
         self.isSelectionMode = isSelectionMode
         self.isSelected = isSelected
+        self.draggedSelectionIds = draggedSelectionIds
         self.onOpen = onOpen
         self.onEnhance = onEnhance
-        self.onToggleSelect = onToggleSelect
+        self.onSelectWithModifiers = onSelectWithModifiers
         self.onRevealInFinder = onRevealInFinder
         self.onCreateCollection = onCreateCollection
         self.onAddToCollection = onAddToCollection
+        self.onDropToCreateCollection = onDropToCreateCollection
         self.onRemove = onRemove
     }
 
@@ -90,10 +99,24 @@ struct BookCardView: View {
                 .overlay(
                     RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous)
                         .strokeBorder(
-                            isSelected ? Color.accentColor : Color.primary.opacity(0.09),
-                            lineWidth: isSelected ? 2.5 : 0.75
+                            (isSelected || isBookDropTargeted) ? Color.accentColor : Color.primary.opacity(0.09),
+                            lineWidth: (isSelected || isBookDropTargeted) ? 2.5 : 0.75
                         )
                 )
+                .overlay {
+                    if isBookDropTargeted {
+                        RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous)
+                            .fill(Color.accentColor.opacity(0.18))
+                            .overlay {
+                                Text("松开新建合集")
+                                    .font(.caption.weight(.semibold))
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 5)
+                                    .background(Color.accentColor, in: Capsule())
+                                    .foregroundStyle(.white)
+                            }
+                    }
+                }
                 .shadow(
                     color: .black.opacity(isHovering ? 0.22 : 0.10),
                     radius: isHovering ? 12 : 5,
@@ -222,11 +245,43 @@ struct BookCardView: View {
             }
         }
         .onTapGesture {
-            if isSelectionMode {
-                onToggleSelect()
+            let flags = NSEvent.modifierFlags
+            let command = flags.contains(.command)
+            let shift = flags.contains(.shift)
+            if isSelectionMode || command || shift {
+                onSelectWithModifiers(command, shift)
             } else {
                 onOpen()
             }
+        }
+        .onDrag {
+            let ids: [String] = (isSelectionMode && isSelected && !draggedSelectionIds.isEmpty)
+                ? draggedSelectionIds
+                : [entry.id]
+            let payload = CollectionSmartHelper.encodeDraggedBookIds(ids)
+            return NSItemProvider(object: payload as NSString)
+        }
+        .onDrop(of: [.plainText], isTargeted: $isBookDropTargeted) { providers in
+            guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) else {
+                return false
+            }
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let raw: String?
+                if let str = item as? String {
+                    raw = str
+                } else if let data = item as? Data {
+                    raw = String(data: data, encoding: .utf8)
+                } else {
+                    raw = nil
+                }
+                guard let raw, let draggedIds = CollectionSmartHelper.decodeDraggedBookIds(raw) else { return }
+                let combined = Array(Set(draggedIds + [entry.id]))
+                guard combined.count >= 2 else { return }
+                Task { @MainActor in
+                    onDropToCreateCollection(combined)
+                }
+            }
+            return true
         }
         .contextMenu {
             menuItems

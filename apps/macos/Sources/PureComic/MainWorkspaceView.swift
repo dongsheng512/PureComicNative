@@ -4,6 +4,7 @@ import Library
 import SwiftUI
 
 struct MainWorkspaceView: View {
+    @Environment(\.colorScheme) private var colorScheme
     @Bindable var coordinator: AppCoordinator
     @Namespace private var tabNamespace
     @FocusState private var searchFocused: Bool
@@ -349,6 +350,8 @@ struct MainWorkspaceView: View {
 
                 jobsToolbarButton
 
+                appearanceToolbarButton
+
                 Button {
                     showMorePopover.toggle()
                 } label: {
@@ -436,6 +439,33 @@ struct MainWorkspaceView: View {
         .help("任务队列")
         .popover(isPresented: $coordinator.showJobsPopover, arrowEdge: .bottom) {
             JobQueuePopoverView(vm: coordinator.enhanceVM)
+        }
+    }
+
+    private var appearanceToolbarButton: some View {
+        Button {
+            coordinator.appearance = coordinator.appearance.toggled(effectiveScheme: colorScheme)
+        } label: {
+            Image(systemName: coordinator.appearance.symbolName)
+                .font(.system(size: 13.5, weight: .medium))
+                .frame(width: 30, height: 28)
+                .contentShape(Capsule())
+                .hoverCapsuleHighlight()
+        }
+        .buttonStyle(.plain)
+        .help("切换应用主题（当前：\(coordinator.appearance.label)，右键可选跟随系统）")
+        .contextMenu {
+            ForEach(AppAppearance.allCases) { mode in
+                Button {
+                    coordinator.appearance = mode
+                } label: {
+                    if coordinator.appearance == mode {
+                        Label(mode.label, systemImage: "checkmark")
+                    } else {
+                        Text(mode.label)
+                    }
+                }
+            }
         }
     }
 
@@ -541,10 +571,26 @@ struct MainWorkspaceView: View {
                     vm.isSelectionMode.toggle()
                     if !vm.isSelectionMode {
                         vm.selectedEntryIds.removeAll()
+                        vm.lastSelectedEntryId = nil
                     }
                 } label: {
                     HStack {
                         Label(vm.isSelectionMode ? "退出多选" : "多选创建合集", systemImage: "checklist")
+                        Spacer()
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .contentShape(Rectangle())
+                    .hoverHighlight(cornerRadius: 6)
+                }
+                .buttonStyle(.plain)
+
+                Button {
+                    showMorePopover = false
+                    vm.showSmartOrganizeSheet = true
+                } label: {
+                    HStack {
+                        Label("智能整理合集…", systemImage: "sparkles.rectangle.stack")
                         Spacer()
                     }
                     .padding(.horizontal, 10)

@@ -214,12 +214,18 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
         private var nativeButtonPitch: CGFloat?
         nonisolated(unsafe) var notificationTokens: [NSObjectProtocol] = []
         nonisolated(unsafe) var buttonFrameObservation: NSKeyValueObservation?
+        nonisolated(unsafe) var titlebarContainerObservation: NSKeyValueObservation?
+        nonisolated(unsafe) var titlebarViewObservation: NSKeyValueObservation?
+        nonisolated(unsafe) var appearanceObservation: NSKeyValueObservation?
 
         deinit {
             for token in notificationTokens {
                 NotificationCenter.default.removeObserver(token)
             }
             buttonFrameObservation?.invalidate()
+            titlebarContainerObservation?.invalidate()
+            titlebarViewObservation?.invalidate()
+            appearanceObservation?.invalidate()
         }
 
         func detach() {
@@ -229,6 +235,12 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
             notificationTokens.removeAll()
             buttonFrameObservation?.invalidate()
             buttonFrameObservation = nil
+            titlebarContainerObservation?.invalidate()
+            titlebarContainerObservation = nil
+            titlebarViewObservation?.invalidate()
+            titlebarViewObservation = nil
+            appearanceObservation?.invalidate()
+            appearanceObservation = nil
             nativeButtonPitch = nil
             lastAppliedBarHeight = nil
             lastAppliedHideTrafficLights = nil
@@ -315,6 +327,31 @@ public struct WindowChromeConfigurator: NSViewRepresentable {
                     buttonFrameObservation = closeButton.observe(\.frame, options: [.new]) { [weak self] _, _ in
                         Task { @MainActor [weak self] in
                             self?.applyTrafficLightLayout()
+                        }
+                    }
+                    if let titlebarView = closeButton.superview {
+                        titlebarViewObservation = titlebarView.observe(\.frame, options: [.new]) { [weak self] _, _ in
+                            Task { @MainActor [weak self] in
+                                self?.applyTrafficLightLayout()
+                            }
+                        }
+                        if let titlebarContainerView = titlebarView.superview {
+                            titlebarContainerObservation = titlebarContainerView.observe(\.frame, options: [.new]) { [weak self] _, _ in
+                                Task { @MainActor [weak self] in
+                                    self?.applyTrafficLightLayout()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                appearanceObservation = window.observe(\.effectiveAppearance, options: [.new]) { [weak self] _, _ in
+                    Task { @MainActor [weak self] in
+                        self?.applyTrafficLightLayout()
+                        self?.applyTrafficLightVisibility(animated: false)
+                        DispatchQueue.main.async { [weak self] in
+                            self?.applyTrafficLightLayout()
+                            self?.applyTrafficLightVisibility(animated: false)
                         }
                     }
                 }

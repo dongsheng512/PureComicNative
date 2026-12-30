@@ -1,16 +1,19 @@
 import DaemonClient
+import DesignSystem
 import SwiftUI
 
 struct ScanPreviewSheet: View {
     let preview: LibraryScanPreview
-    let onConfirm: ([String]) -> Void
+    let onConfirm: ([String], String?) -> Void
     let onCancel: () -> Void
 
     @State private var selectedPaths: Set<String>
+    @State private var createCollectionAfterImport = false
+    @State private var collectionTitle: String
 
     init(
         preview: LibraryScanPreview,
-        onConfirm: @escaping ([String]) -> Void,
+        onConfirm: @escaping ([String], String?) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.preview = preview
@@ -18,6 +21,8 @@ struct ScanPreviewSheet: View {
         self.onCancel = onCancel
         let initial = preview.candidates.filter { !$0.alreadyInLibrary }.map(\.path)
         _selectedPaths = State(initialValue: Set(initial))
+        let folderName = URL(fileURLWithPath: preview.root).lastPathComponent
+        _collectionTitle = State(initialValue: folderName)
     }
 
     var body: some View {
@@ -81,24 +86,42 @@ struct ScanPreviewSheet: View {
 
             Divider()
 
-            HStack {
-                Button("全选未入库") {
-                    selectedPaths = Set(preview.candidates.filter { !$0.alreadyInLibrary }.map(\.path))
+            VStack(spacing: 10) {
+                if selectedPaths.count >= 2 {
+                    HStack(spacing: 8) {
+                        Toggle("导入后整理为合集", isOn: $createCollectionAfterImport)
+                            .toggleStyle(.checkbox)
+                            .font(.callout)
+                        if createCollectionAfterImport {
+                            TextField("合集名称", text: $collectionTitle)
+                                .textFieldStyle(.roundedBorder)
+                        }
+                        Spacer()
+                    }
                 }
-                Button("取消全选") {
-                    selectedPaths.removeAll()
+
+                HStack {
+                    Button("全选未入库") {
+                        selectedPaths = Set(preview.candidates.filter { !$0.alreadyInLibrary }.map(\.path))
+                    }
+                    Button("取消全选") {
+                        selectedPaths.removeAll()
+                    }
+                    Spacer()
+                    Button("取消", action: onCancel)
+                    Button("导入选中 (\(selectedPaths.count))") {
+                        let title: String? = (createCollectionAfterImport && selectedPaths.count >= 2)
+                            ? collectionTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                            : nil
+                        onConfirm(Array(selectedPaths), title?.isEmpty == false ? title : nil)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedPaths.isEmpty)
                 }
-                Spacer()
-                Button("取消", action: onCancel)
-                Button("导入选中 (\(selectedPaths.count))") {
-                    onConfirm(Array(selectedPaths))
-                }
-                .buttonStyle(.borderedProminent)
-                .disabled(selectedPaths.isEmpty)
             }
             .padding()
         }
-        .frame(width: 620, height: 460)
+        .frame(width: 620, height: 490)
     }
 }
 
@@ -165,64 +188,406 @@ struct WatchFoldersSheet: View {
 
 struct CollectionNameSheet: View {
     let mode: CollectionNameDialogMode
-    let onSubmit: (String) -> Void
+    let onSubmit: (String, [String], String?) -> Void
     let onCancel: () -> Void
 
     @State private var title: String
+    @State private var orderedEntries: [LibraryEntry]
+    @State private var selectedCoverId: String?
+    @FocusState private var isTitleFocused: Bool
 
     init(
         mode: CollectionNameDialogMode,
-        onSubmit: @escaping (String) -> Void,
+        entries: [LibraryEntry],
+        onSubmit: @escaping (String, [String], String?) -> Void,
         onCancel: @escaping () -> Void
     ) {
         self.mode = mode
         self.onSubmit = onSubmit
         self.onCancel = onCancel
+        let sorted = CollectionSmartHelper.naturalSort(entries)
+        _orderedEntries = State(initialValue: sorted)
         switch mode {
         case .create:
-            _title = State(initialValue: "")
+            let suggested = CollectionSmartHelper.suggestCollectionTitle(for: sorted)
+            _title = State(initialValue: suggested)
+            _selectedCoverId = State(initialValue: sorted.first?.id)
         case .rename(_, let current):
             _title = State(initialValue: current)
+            _selectedCoverId = State(initialValue: nil)
         }
     }
 
+    private var isCreateMode: Bool {
+        if case .create = mode { return true }
+        return false
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text(modeTitle)
                 .font(.headline)
 
             TextField("合集名称", text: $title)
                 .textFieldStyle(.roundedBorder)
+                .focused($isTitleFocused)
                 .onSubmit {
                     submitIfValid()
                 }
 
+            if isCreateMode {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text("包含卷目（默认已按卷号排序）")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if orderedEntries.count >= 2 {
+                            Button("按卷号排序") {
+                                orderedEntries = CollectionSmartHelper.naturalSort(orderedEntries)
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+
+                            Button("反转顺序") {
+                                orderedEntries.reverse()
+                            }
+                            .buttonStyle(.borderless)
+                            .font(.caption)
+                        }
+                    }
+
+                    ScrollView {
+                        LazyVStack(spacing: 3) {
+                            ForEach(Array(orderedEntries.enumerated()), id: \.element.id) { idx, entry in
+                                let isCover = (selectedCoverId ?? orderedEntries.first?.id) == entry.id
+                                HStack(spacing: 8) {
+                                    Text("\(idx + 1)")
+                                        .font(.caption2.monospacedDigit())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 20, alignment: .trailing)
+
+                                    Text(entry.title)
+                                        .font(.callout)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+
+                                    Spacer()
+
+                                    Button {
+                                        selectedCoverId = entry.id
+                                    } label: {
+                                        Image(systemName: isCover ? "star.fill" : "star")
+                                            .font(.caption)
+                                            .foregroundStyle(isCover ? Color.accentColor : Color.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .help(isCover ? "当前合集封面" : "设为合集封面")
+
+                                    if orderedEntries.count > 1 {
+                                        Button {
+                                            removeCandidate(entry.id)
+                                        } label: {
+                                            Image(systemName: "xmark")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(.secondary)
+                                        }
+                                        .buttonStyle(.plain)
+                                        .help("移出本次创建列表")
+                                    }
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(
+                                    isCover ? Color.accentColor.opacity(0.08) : Color.primary.opacity(0.03),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 220)
+                }
+            }
+
             HStack {
+                if isCreateMode {
+                    Text("点击星标可预设合集封面")
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                }
                 Spacer()
                 Button("取消", action: onCancel)
-                Button("确定") {
+                    .keyboardShortcut(.cancelAction)
+                Button(isCreateMode ? "创建合集" : "确定") {
                     submitIfValid()
                 }
                 .buttonStyle(.borderedProminent)
-                .disabled(title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .disabled(
+                    title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        || (isCreateMode && orderedEntries.isEmpty)
+                )
             }
         }
         .padding()
-        .frame(width: 340)
+        .frame(width: isCreateMode ? 440 : 340)
+        .onAppear {
+            DispatchQueue.main.async {
+                isTitleFocused = true
+            }
+        }
     }
 
     private var modeTitle: String {
         switch mode {
-        case .create(let ids):
-            return "新建合集（\(ids.count) 本）"
+        case .create:
+            return "新建合集（\(orderedEntries.count) 本）"
         case .rename:
             return "重命名合集"
+        }
+    }
+
+    private func removeCandidate(_ id: String) {
+        orderedEntries.removeAll { $0.id == id }
+        if selectedCoverId == id {
+            selectedCoverId = orderedEntries.first?.id
         }
     }
 
     private func submitIfValid() {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        onSubmit(trimmed)
+        if isCreateMode {
+            guard !orderedEntries.isEmpty else { return }
+            let coverId = selectedCoverId.flatMap { id in
+                orderedEntries.contains(where: { $0.id == id }) ? id : nil
+            }
+            onSubmit(trimmed, orderedEntries.map(\.id), coverId)
+        } else {
+            onSubmit(trimmed, [], nil)
+        }
+    }
+}
+
+struct SmartCollectionSuggestionsSheet: View {
+    let suggestions: [SeriesSuggestion]
+    let onCreate: ([(title: String, entryIds: [String])]) -> Void
+    let onCancel: () -> Void
+
+    @State private var selectedIds: Set<String>
+    @State private var editedTitles: [String: String]
+
+    init(
+        suggestions: [SeriesSuggestion],
+        onCreate: @escaping ([(title: String, entryIds: [String])]) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.suggestions = suggestions
+        self.onCreate = onCreate
+        self.onCancel = onCancel
+        _selectedIds = State(initialValue: Set(suggestions.map(\.id)))
+        var titles: [String: String] = [:]
+        for item in suggestions {
+            titles[item.id] = item.suggestedTitle
+        }
+        _editedTitles = State(initialValue: titles)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("智能整理合集")
+                        .font(.headline)
+                    Text("自动识别书库中尚未归档的同系列散本，按卷号排序创建")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding()
+
+            Divider()
+
+            if suggestions.isEmpty {
+                ContentUnavailableView(
+                    "暂无可合并系列",
+                    systemImage: "sparkles.rectangle.stack",
+                    description: Text("当前散本中没有检测到明显的同名系列多卷漫画")
+                )
+            } else {
+                List(suggestions) { group in
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 8) {
+                            Toggle(
+                                "",
+                                isOn: Binding(
+                                    get: { selectedIds.contains(group.id) },
+                                    set: { checked in
+                                        if checked {
+                                            selectedIds.insert(group.id)
+                                        } else {
+                                            selectedIds.remove(group.id)
+                                        }
+                                    }
+                                )
+                            )
+                            .labelsHidden()
+                            .toggleStyle(.checkbox)
+
+                            TextField(
+                                "合集名称",
+                                text: Binding(
+                                    get: { editedTitles[group.id] ?? group.suggestedTitle },
+                                    set: { editedTitles[group.id] = $0 }
+                                )
+                            )
+                            .textFieldStyle(.roundedBorder)
+
+                            StatusPill(text: "\(group.entries.count) 卷", tint: .accentColor)
+                        }
+
+                        Text(group.entries.map(\.title).joined(separator: "  ·  "))
+                            .font(.caption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(2)
+                            .padding(.leading, 26)
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+
+            Divider()
+
+            HStack {
+                if !suggestions.isEmpty {
+                    Button("全选") {
+                        selectedIds = Set(suggestions.map(\.id))
+                    }
+                    Button("全不选") {
+                        selectedIds.removeAll()
+                    }
+                }
+                Spacer()
+                Button("关闭", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                if !suggestions.isEmpty {
+                    Button("创建选中合集 (\(selectedIds.count))") {
+                        let payload: [(title: String, entryIds: [String])] = suggestions.compactMap { group in
+                            guard selectedIds.contains(group.id) else { return nil }
+                            let title = (editedTitles[group.id] ?? group.suggestedTitle)
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            guard !title.isEmpty else { return nil }
+                            return (title: title, entryIds: group.entries.map(\.id))
+                        }
+                        onCreate(payload)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(selectedIds.isEmpty)
+                }
+            }
+            .padding()
+        }
+        .frame(width: 580, height: 440)
+    }
+}
+
+struct AddBooksToCollectionSheet: View {
+    let collectionTitle: String
+    let candidates: [LibraryEntry]
+    let onConfirm: ([String]) -> Void
+    let onCancel: () -> Void
+
+    @State private var query = ""
+    @State private var selectedIds: Set<String> = []
+
+    private var filtered: [LibraryEntry] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return candidates }
+        return candidates.filter {
+            $0.title.lowercased().contains(q) || $0.path.lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("向「\(collectionTitle)」添加漫画")
+                        .font(.headline)
+                    Text("仅显示尚未归入其他合集的散本")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+                Spacer()
+            }
+            .padding([.horizontal, .top])
+            .padding(.bottom, 10)
+
+            TextField("搜索书名或路径…", text: $query)
+                .textFieldStyle(.roundedBorder)
+                .padding(.horizontal)
+                .padding(.bottom, 10)
+
+            Divider()
+
+            if filtered.isEmpty {
+                ContentUnavailableView(
+                    candidates.isEmpty ? "没有可添加的散本" : "没有匹配的漫画",
+                    systemImage: "books.vertical",
+                    description: Text(candidates.isEmpty ? "书库中的漫画都已在合集中" : "换个关键词试试")
+                )
+            } else {
+                List(filtered) { entry in
+                    Toggle(
+                        isOn: Binding(
+                            get: { selectedIds.contains(entry.id) },
+                            set: { checked in
+                                if checked {
+                                    selectedIds.insert(entry.id)
+                                } else {
+                                    selectedIds.remove(entry.id)
+                                }
+                            }
+                        )
+                    ) {
+                        HStack(spacing: 8) {
+                            Text(entry.title)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer()
+                            Text("\(entry.kind.uppercased()) · \(entry.pageCount) 页")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+
+            Divider()
+
+            HStack {
+                if !filtered.isEmpty {
+                    Button("全选当前") {
+                        for entry in filtered {
+                            selectedIds.insert(entry.id)
+                        }
+                    }
+                    Button("清空") {
+                        selectedIds.removeAll()
+                    }
+                }
+                Spacer()
+                Button("取消", action: onCancel)
+                    .keyboardShortcut(.cancelAction)
+                Button("添加 (\(selectedIds.count))") {
+                    let chosen = candidates.filter { selectedIds.contains($0.id) }.map(\.id)
+                    onConfirm(chosen)
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedIds.isEmpty)
+            }
+            .padding()
+        }
+        .frame(width: 500, height: 420)
     }
 }

@@ -89,6 +89,22 @@ impl Scheduler {
         lib.dissolve_collection(id)
     }
 
+    pub fn set_library_collection_cover(&self, id: &str, entry_id: Option<&str>) -> AppResult<()> {
+        let mut lib = self
+            .library
+            .lock()
+            .map_err(|_| AppError::internal("书库锁失败"))?;
+        lib.set_collection_cover(id, entry_id)
+    }
+
+    pub fn set_library_collection_order(&self, id: &str, entry_ids: &[String]) -> AppResult<()> {
+        let mut lib = self
+            .library
+            .lock()
+            .map_err(|_| AppError::internal("书库锁失败"))?;
+        lib.set_collection_order(id, entry_ids)
+    }
+
     pub fn add_library_path(&self, path: &str) -> AppResult<crate::library::LibraryEntry> {
         let raw = PathBuf::from(path);
         let (abs, id) = crate::library::prepare_upsert_meta(&raw)?;

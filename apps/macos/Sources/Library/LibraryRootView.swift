@@ -34,7 +34,20 @@ public struct LibraryShelfView: View {
         }
         .adaptiveTopScrollEdgeEffect()
         .overlay(alignment: .bottom) {
-            toastOverlay
+            VStack(spacing: 10) {
+                toastOverlay
+                if vm.isSelectionMode && vm.openedCollection == nil {
+                    floatingSelectionBar
+                        .padding(.bottom, 18)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+        }
+        .animation(.spring(response: 0.28, dampingFraction: 0.86), value: vm.isSelectionMode)
+        .onKeyPress(.escape) {
+            guard vm.isSelectionMode else { return .ignored }
+            vm.exitSelectionMode()
+            return .handled
         }
         .task(id: vm.bannerMessage) {
             guard vm.bannerMessage != nil else { return }
@@ -78,8 +91,8 @@ public struct LibraryShelfView: View {
         .sheet(item: $vm.scanPreview) { preview in
             ScanPreviewSheet(
                 preview: preview,
-                onConfirm: { paths in
-                    Task { await vm.confirmScanImport(paths: paths) }
+                onConfirm: { paths, collectionTitle in
+                    Task { await vm.confirmScanImport(paths: paths, collectionTitle: collectionTitle) }
                 },
                 onCancel: {
                     vm.scanPreview = nil
@@ -91,15 +104,40 @@ public struct LibraryShelfView: View {
                 vm.showWatchFoldersSheet = false
             }
         }
+        .sheet(isPresented: $vm.showSmartOrganizeSheet) {
+            SmartCollectionSuggestionsSheet(
+                suggestions: CollectionSmartHelper.detectSeriesSuggestions(
+                    entries: vm.entries,
+                    collections: vm.collections
+                ),
+                onCreate: { items in
+                    vm.showSmartOrganizeSheet = false
+                    Task { await vm.createCollectionsBatch(items) }
+                },
+                onCancel: {
+                    vm.showSmartOrganizeSheet = false
+                }
+            )
+        }
         .sheet(item: $vm.collectionNameDialog) { mode in
+            let dialogEntries: [LibraryEntry] = {
+                switch mode {
+                case .create(let ids):
+                    return vm.orderedEntries(for: ids)
+                case .rename:
+                    return []
+                }
+            }()
             CollectionNameSheet(
                 mode: mode,
-                onSubmit: { title in
+                entries: dialogEntries,
+                onSubmit: { title, orderedIds, coverEntryId in
                     vm.collectionNameDialog = nil
                     Task {
                         switch mode {
                         case .create(let ids):
-                            await vm.createCollection(title: title, entryIds: ids)
+                            let finalIds = orderedIds.isEmpty ? vm.orderedEntries(for: ids).map(\.id) : orderedIds
+                            await vm.createCollection(title: title, entryIds: finalIds, coverEntryId: coverEntryId)
                         case .rename(let colId, _):
                             await vm.renameCollection(id: colId, title: title)
                         }
@@ -109,6 +147,24 @@ public struct LibraryShelfView: View {
                     vm.collectionNameDialog = nil
                 }
             )
+        }
+        .alert(
+            "解散合集",
+            isPresented: Binding(
+                get: { vm.pendingDissolveCollection != nil },
+                set: { if !$0 { vm.pendingDissolveCollection = nil } }
+            ),
+            presenting: vm.pendingDissolveCollection
+        ) { col in
+            Button("解散合集", role: .destructive) {
+                vm.pendingDissolveCollection = nil
+                Task { await vm.dissolveCollection(id: col.id) }
+            }
+            Button("取消", role: .cancel) {
+                vm.pendingDissolveCollection = nil
+            }
+        } message: { col in
+            Text("确定解散「\(col.title)」？这仅解除分组关系，不会删除任何漫画记录或本地文件。")
         }
         .alert(item: $vm.pendingExternalOpen) { item in
             Alert(
@@ -133,78 +189,87 @@ public struct LibraryShelfView: View {
         }
     }
 
-    private var selectionContextBar: some View {
+    private var floatingSelectionBar: some View {
         let allVisible = vm.selectableEntryIds
         let allSelected = !allVisible.isEmpty && allVisible.allSatisfy { vm.selectedEntryIds.contains($0) }
 
-        return HStack(spacing: 10) {
-            Text("已选 \(vm.selectedEntryIds.count) 本")
-                .font(.callout.weight(.medium))
-                .foregroundStyle(.secondary)
+        return AdaptiveGlassContainer(spacing: 8) {
+            HStack(spacing: 10) {
+                Text("已选 \(vm.selectedEntryIds.count) 本")
+                    .font(.callout.weight(.semibold))
+                    .monospacedDigit()
 
-            if !allVisible.isEmpty {
-                Button(allSelected ? "取消全选" : "全选") {
-                    if allSelected {
-                        vm.clearSelection()
-                    } else {
-                        vm.selectAllVisible()
-                    }
-                }
-                .controlSize(.small)
-            }
-
-            Spacer()
-
-            if !vm.collections.isEmpty {
-                Menu("加入合集") {
-                    ForEach(vm.collections) { col in
-                        Button(col.title) {
-                            let ids = Array(vm.selectedEntryIds)
-                            Task { await vm.addEntries(ids, toCollection: col.id) }
+                if !allVisible.isEmpty {
+                    Button(allSelected ? "取消全选" : "全选") {
+                        if allSelected {
+                            vm.clearSelection()
+                        } else {
+                            vm.selectAllVisible()
                         }
                     }
+                    .controlSize(.small)
+                }
+
+                Divider()
+                    .frame(height: 16)
+
+                if !vm.collections.isEmpty {
+                    Menu("加入合集") {
+                        ForEach(vm.collections) { col in
+                            Button(col.title) {
+                                let ids = Array(vm.selectedEntryIds)
+                                Task { await vm.addEntries(ids, toCollection: col.id) }
+                            }
+                        }
+                    }
+                    .controlSize(.small)
+                    .disabled(vm.selectedEntryIds.isEmpty)
+                }
+
+                Button("新建合集 (\(vm.selectedEntryIds.count))") {
+                    vm.openCreateCollectionDialog(for: Array(vm.selectedEntryIds))
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(vm.selectedEntryIds.isEmpty)
+
+                Button("批量增强") {
+                    let selected = vm.entries.filter {
+                        vm.selectedEntryIds.contains($0.id) && !$0.missing && $0.pageCount > 0
+                    }
+                    guard !selected.isEmpty else { return }
+                    vm.exitSelectionMode()
+                    vm.onEnhanceBooks?(selected)
                 }
                 .controlSize(.small)
                 .disabled(vm.selectedEntryIds.isEmpty)
-            }
 
-            Button("新建合集 (\(vm.selectedEntryIds.count))") {
-                vm.collectionNameDialog = .create(entryIds: Array(vm.selectedEntryIds))
-            }
-            .buttonStyle(.borderedProminent)
-            .controlSize(.small)
-            .disabled(vm.selectedEntryIds.isEmpty)
-
-            Button("批量增强") {
-                let selected = vm.entries.filter {
-                    vm.selectedEntryIds.contains($0.id) && !$0.missing && $0.pageCount > 0
+                Button("移除", role: .destructive) {
+                    showBatchRemoveConfirm = true
                 }
-                guard !selected.isEmpty else { return }
-                vm.isSelectionMode = false
-                vm.selectedEntryIds.removeAll()
-                vm.onEnhanceBooks?(selected)
-            }
-            .controlSize(.small)
-            .disabled(vm.selectedEntryIds.isEmpty)
+                .controlSize(.small)
+                .disabled(vm.selectedEntryIds.isEmpty)
 
-            Button("批量移除", role: .destructive) {
-                showBatchRemoveConfirm = true
+                Button("完成") {
+                    vm.exitSelectionMode()
+                }
+                .controlSize(.small)
             }
-            .controlSize(.small)
-            .disabled(vm.selectedEntryIds.isEmpty)
-
-            Button("完成") {
-                vm.isSelectionMode = false
-                vm.selectedEntryIds.removeAll()
-            }
-            .controlSize(.small)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .adaptiveGlassCapsule(interactive: true)
+            .overlay(
+                Capsule()
+                    .strokeBorder(Color.primary.opacity(0.10), lineWidth: 0.75)
+            )
+            .adaptiveGlassFallbackShadow(color: .black.opacity(0.16), radius: 14, y: 4)
         }
         .padding(.horizontal, AppDesign.shelfHorizontalPadding)
-        .padding(.vertical, 8)
     }
 
     @ViewBuilder
     private var toastOverlay: some View {
+        let bottomPad: CGFloat = (vm.isSelectionMode && vm.openedCollection == nil) ? 0 : 22
         if let err = vm.errorMessage {
             HStack(spacing: 8) {
                 Image(systemName: "exclamationmark.triangle.fill")
@@ -226,7 +291,7 @@ public struct LibraryShelfView: View {
             .padding(.vertical, 9)
             .adaptiveGlassCapsule(interactive: true, tint: Color.red.opacity(0.22))
             .shadow(color: .black.opacity(0.18), radius: 12, y: 4)
-            .padding(.bottom, 22)
+            .padding(.bottom, bottomPad)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         } else if let msg = vm.bannerMessage {
             HStack(spacing: 8) {
@@ -249,7 +314,7 @@ public struct LibraryShelfView: View {
             .padding(.vertical, 9)
             .adaptiveGlassCapsule(interactive: true, tint: Color.green.opacity(0.18))
             .shadow(color: .black.opacity(0.16), radius: 12, y: 4)
-            .padding(.bottom, 22)
+            .padding(.bottom, bottomPad)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -290,11 +355,6 @@ public struct LibraryShelfView: View {
         } else if vm.viewMode == .grid {
             ScrollView {
                 VStack(spacing: 0) {
-                    if vm.isSelectionMode {
-                        selectionContextBar
-                            .padding(.top, topBarInset)
-                    }
-
                     LazyVGrid(columns: gridColumns, spacing: AppDesign.cardSpacing) {
                         ForEach(items) { item in
                             switch item {
@@ -304,15 +364,21 @@ public struct LibraryShelfView: View {
                                     collections: vm.collections,
                                     isSelectionMode: vm.isSelectionMode,
                                     isSelected: vm.selectedEntryIds.contains(entry.id),
+                                    draggedSelectionIds: Array(vm.selectedEntryIds),
                                     onOpen: { Task { await vm.openBook(entry) } },
                                     onEnhance: { vm.onEnhanceBook?(entry) },
-                                    onToggleSelect: { vm.toggleSelection(entry.id) },
+                                    onSelectWithModifiers: { cmd, shift in
+                                        vm.selectWithModifiers(entryId: entry.id, command: cmd, shift: shift)
+                                    },
                                     onRevealInFinder: { vm.revealInFinder(path: entry.path) },
                                     onCreateCollection: {
-                                        vm.collectionNameDialog = .create(entryIds: [entry.id])
+                                        vm.openCreateCollectionDialog(for: [entry.id])
                                     },
                                     onAddToCollection: { colId in
                                         Task { await vm.addEntries([entry.id], toCollection: colId) }
+                                    },
+                                    onDropToCreateCollection: { ids in
+                                        vm.openCreateCollectionDialog(for: ids)
                                     },
                                     onRemove: { Task { await vm.removeEntry(entry) } }
                                 )
@@ -329,25 +395,23 @@ public struct LibraryShelfView: View {
                                     onRename: {
                                         vm.collectionNameDialog = .rename(collectionId: col.id, currentTitle: col.title)
                                     },
-                                    onDissolve: { Task { await vm.dissolveCollection(id: col.id) } }
+                                    onDissolve: { vm.pendingDissolveCollection = col },
+                                    onDropBooks: { ids in
+                                        Task { await vm.addEntries(ids, toCollection: col.id) }
+                                    }
                                 )
                             }
                         }
                     }
                     .padding(.horizontal, AppDesign.shelfHorizontalPadding)
-                    .padding(.top, vm.isSelectionMode ? 6 : topBarInset + 6)
-                    .padding(.bottom, 20)
+                    .padding(.top, topBarInset + 6)
+                    .padding(.bottom, vm.isSelectionMode ? 88 : 20)
                 }
             }
         } else {
             VStack(spacing: 0) {
-                if vm.isSelectionMode {
-                    selectionContextBar
-                        .padding(.top, topBarInset)
-                } else {
-                    Color.clear
-                        .frame(height: topBarInset)
-                }
+                Color.clear
+                    .frame(height: topBarInset)
 
                 let bookItems: [LibraryEntry] = items.compactMap {
                     if case .book(let e) = $0 { return e }
@@ -368,7 +432,7 @@ public struct LibraryShelfView: View {
                     onToggleSelect: { id in vm.toggleSelection(id) },
                     onOpenCollection: { col in vm.openedCollectionId = col.id },
                     onRevealInFinder: { path in vm.revealInFinder(path: path) },
-                    onCreateCollection: { ids in vm.collectionNameDialog = .create(entryIds: ids) },
+                    onCreateCollection: { ids in vm.openCreateCollectionDialog(for: ids) },
                     onAddToCollection: { entryId, colId in
                         Task { await vm.addEntries([entryId], toCollection: colId) }
                     },

@@ -1,6 +1,7 @@
 import DaemonClient
 import DesignSystem
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct CollectionCardView: View {
     let collection: LibraryCollection
@@ -9,8 +10,28 @@ struct CollectionCardView: View {
     let onContinueReading: () -> Void
     let onRename: () -> Void
     let onDissolve: () -> Void
+    let onDropBooks: ([String]) -> Void
 
     @State private var isHovering = false
+    @State private var isDropTargeted = false
+
+    init(
+        collection: LibraryCollection,
+        volumes: [LibraryEntry],
+        onOpenCollection: @escaping () -> Void,
+        onContinueReading: @escaping () -> Void,
+        onRename: @escaping () -> Void,
+        onDissolve: @escaping () -> Void,
+        onDropBooks: @escaping ([String]) -> Void = { _ in }
+    ) {
+        self.collection = collection
+        self.volumes = volumes
+        self.onOpenCollection = onOpenCollection
+        self.onContinueReading = onContinueReading
+        self.onRename = onRename
+        self.onDissolve = onDissolve
+        self.onDropBooks = onDropBooks
+    }
 
     private var coverEntry: LibraryEntry? {
         ShelfModel.coverVolume(collection: collection, volumes: volumes)
@@ -38,8 +59,25 @@ struct CollectionCardView: View {
                     .clipShape(RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous))
                     .overlay(
                         RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous)
-                            .strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.75)
+                            .strokeBorder(
+                                isDropTargeted ? Color.accentColor : Color.primary.opacity(0.1),
+                                lineWidth: isDropTargeted ? 2.5 : 0.75
+                            )
                     )
+                    .overlay {
+                        if isDropTargeted {
+                            RoundedRectangle(cornerRadius: AppDesign.cardCornerRadius, style: .continuous)
+                                .fill(Color.accentColor.opacity(0.18))
+                                .overlay {
+                                    Text("松开加入合集")
+                                        .font(.caption.weight(.semibold))
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 5)
+                                        .background(Color.accentColor, in: Capsule())
+                                        .foregroundStyle(.white)
+                                }
+                        }
+                    }
                     .shadow(
                         color: .black.opacity(isHovering ? 0.22 : 0.12),
                         radius: isHovering ? 12 : 6,
@@ -120,6 +158,26 @@ struct CollectionCardView: View {
             }
         }
         .onTapGesture(perform: onOpenCollection)
+        .onDrop(of: [.plainText], isTargeted: $isDropTargeted) { providers in
+            guard let provider = providers.first(where: { $0.hasItemConformingToTypeIdentifier(UTType.plainText.identifier) }) else {
+                return false
+            }
+            provider.loadItem(forTypeIdentifier: UTType.plainText.identifier, options: nil) { item, _ in
+                let raw: String?
+                if let str = item as? String {
+                    raw = str
+                } else if let data = item as? Data {
+                    raw = String(data: data, encoding: .utf8)
+                } else {
+                    raw = nil
+                }
+                guard let raw, let ids = CollectionSmartHelper.decodeDraggedBookIds(raw) else { return }
+                Task { @MainActor in
+                    onDropBooks(ids)
+                }
+            }
+            return true
+        }
         .contextMenu {
             collectionMenuItems
         }

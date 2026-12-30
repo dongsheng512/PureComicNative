@@ -210,6 +210,7 @@ public struct EnhanceStudioView: View {
                                     HStack(spacing: 6) {
                                         Text(eng.displayName)
                                             .font(.callout.weight(.semibold))
+                                            .lineLimit(1)
                                         if eng.recommended {
                                             Text("推荐")
                                                 .font(.caption2.weight(.semibold))
@@ -218,6 +219,17 @@ public struct EnhanceStudioView: View {
                                                 .background(Color.accentColor, in: Capsule())
                                                 .foregroundStyle(.white)
                                         }
+                                        Text(eng.sceneTag)
+                                            .font(.caption2.weight(.medium))
+                                            .foregroundStyle(isSelected ? Color.accentColor : .secondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 1.5)
+                                            .background(
+                                                isSelected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                                                in: Capsule()
+                                            )
+                                            .lineLimit(1)
+                                            .fixedSize(horizontal: true, vertical: false)
                                         if !eng.available {
                                             Text("未安装")
                                                 .font(.caption2.weight(.medium))
@@ -598,9 +610,10 @@ public struct EnhanceStudioView: View {
     }
 
     private func previewControlBar(onDarkStage: Bool) -> some View {
-        let fg: Color = onDarkStage ? .white : .primary
-        let tint: Color = onDarkStage ? Color.black.opacity(0.52) : Color.white.opacity(0.55)
-        let strokeColor: Color = onDarkStage ? Color.white.opacity(0.14) : Color.primary.opacity(0.10)
+        let useDarkBar = onDarkStage || systemColorScheme == .dark
+        let fg: Color = useDarkBar ? .white : .primary
+        let tint: Color = useDarkBar ? Color.black.opacity(0.52) : Color.white.opacity(0.55)
+        let strokeColor: Color = useDarkBar ? Color.white.opacity(0.14) : Color.primary.opacity(0.10)
 
         return AdaptiveGlassContainer(spacing: 10) {
             HStack(spacing: 12) {
@@ -670,7 +683,7 @@ public struct EnhanceStudioView: View {
                     if previewZoom > 1.05 {
                         Text("拖动画面平移")
                             .font(.caption2)
-                            .foregroundStyle(onDarkStage ? Color.white.opacity(0.68) : Color.secondary)
+                            .foregroundStyle(useDarkBar ? Color.white.opacity(0.68) : Color.secondary)
                     }
 
                     Divider()
@@ -705,7 +718,7 @@ public struct EnhanceStudioView: View {
                 Capsule()
                     .strokeBorder(strokeColor, lineWidth: 0.75)
             )
-            .adaptiveGlassFallbackShadow(color: .black.opacity(onDarkStage ? 0.28 : 0.12), radius: 10, y: 3)
+            .adaptiveGlassFallbackShadow(color: .black.opacity(useDarkBar ? 0.28 : 0.12), radius: 10, y: 3)
             .foregroundStyle(fg)
         }
     }

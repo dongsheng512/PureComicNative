@@ -1,7 +1,9 @@
 import AppKit
 import DaemonClient
+import DesignSystem
 import Enhance
 import Foundation
+import SwiftUI
 import Testing
 
 @Suite("EnhanceFormatters Tests")
@@ -82,7 +84,10 @@ struct EnhanceFormattersTests {
         ])
 
         // Legacy migrations & aliases (Golden 3 lineup)
+        #expect(EngineCatalog.normalizeEngineId(nil) == "apisr-coreml")
+        #expect(EngineCatalog.normalizeEngineId("") == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("auto") == "apisr-coreml")
+        #expect(EngineCatalog.profiles(from: []).first?.id == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("apisr-coreml") == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("apisr") == "apisr-coreml")
         #expect(EngineCatalog.normalizeEngineId("realesrgan-coreml") == "apisr-coreml")
@@ -107,6 +112,8 @@ struct EnhanceFormattersTests {
 
         let span = EngineCatalog.profile(id: "span-coreml", in: raw)
         #expect(span.displayName == "SPAN 2×")
+        #expect(span.sceneTag == "水彩 / 原味")
+        #expect(!span.subtitle.isEmpty)
         #expect(span.scales == [2])
         #expect(span.clampedScale(4) == 2)
         #expect(!span.supportsNoise)
@@ -114,6 +121,8 @@ struct EnhanceFormattersTests {
 
         let apisr = EngineCatalog.profile(id: "apisr-coreml", in: raw)
         #expect(apisr.displayName == "APISR")
+        #expect(apisr.sceneTag == "全能精修")
+        #expect(!apisr.subtitle.isEmpty)
         #expect(apisr.scales == [2, 4])
         #expect(apisr.scalesLabel == "2×/4×")
         #expect(apisr.clampedScale(2) == 2)
@@ -123,9 +132,16 @@ struct EnhanceFormattersTests {
 
         let mangajanai = EngineCatalog.profile(id: "mangajanai-coreml", in: raw)
         #expect(mangajanai.displayName == "MangaJaNai")
+        #expect(mangajanai.sceneTag == "黑白漫专精")
+        #expect(!mangajanai.subtitle.isEmpty)
         #expect(mangajanai.scales == [2])
         #expect(mangajanai.clampedScale(4) == 2)
         #expect(!mangajanai.supportsNoise)
+
+        for profile in profiles {
+            #expect(!profile.sceneTag.isEmpty)
+            #expect(!profile.subtitle.isEmpty)
+        }
 
         let esrganMigrated = EngineCatalog.profile(id: "realesrgan-coreml", in: raw)
         #expect(esrganMigrated.id == "apisr-coreml")
@@ -366,5 +382,62 @@ struct EnhanceFormattersTests {
         vm.applyPreset("quality")
         #expect(vm.preset == "quality")
         #expect(vm.jpegQuality == 88)
+    }
+
+    @Test("AppAppearance maps symbols, NSAppearance, and toggles cleanly from system/light/dark")
+    func appAppearanceSymbolsAndToggle() {
+        #expect(AppAppearance.system.symbolName == "circle.lefthalf.filled")
+        #expect(AppAppearance.light.symbolName == "sun.max")
+        #expect(AppAppearance.dark.symbolName == "moon")
+
+        #expect(AppAppearance.system.nsAppearance == nil)
+        #expect(AppAppearance.light.nsAppearance?.name == .aqua)
+        #expect(AppAppearance.dark.nsAppearance?.name == .darkAqua)
+
+        #expect(AppAppearance.system.toggled(effectiveScheme: .light) == .dark)
+        #expect(AppAppearance.system.toggled(effectiveScheme: .dark) == .light)
+        #expect(AppAppearance.light.toggled(effectiveScheme: .light) == .dark)
+        #expect(AppAppearance.dark.toggled(effectiveScheme: .dark) == .light)
+    }
+
+    @Test("WindowTransitionMath keeps top-center anchor, clamps inside visibleFrame, and respects minSize")
+    func windowTransitionAnchoredFrame() {
+        let visible = CGRect(x: 0, y: 0, width: 1440, height: 900)
+        let current = CGRect(x: 220, y: 120, width: 1000, height: 700) // midX=720, maxY=820
+
+        let shrunk = WindowTransitionMath.anchoredFrame(
+            for: CGSize(width: 600, height: 760),
+            from: current,
+            visibleFrame: visible,
+            minSize: CGSize(width: 480, height: 420)
+        )
+        #expect(abs(shrunk.midX - current.midX) <= 1)
+        #expect(abs(shrunk.maxY - current.maxY) <= 1)
+
+        let clampedEdge = WindowTransitionMath.anchoredFrame(
+            for: CGSize(width: 1200, height: 860),
+            from: CGRect(x: 1000, y: 40, width: 420, height: 500),
+            visibleFrame: visible,
+            minSize: CGSize(width: 900, height: 600)
+        )
+        #expect(clampedEdge.maxX <= visible.maxX)
+        #expect(clampedEdge.maxY <= visible.maxY)
+        #expect(clampedEdge.minX >= visible.minX)
+        #expect(clampedEdge.minY >= visible.minY)
+
+        let minEnforced = WindowTransitionMath.anchoredFrame(
+            for: CGSize(width: 200, height: 200),
+            from: current,
+            visibleFrame: visible,
+            minSize: CGSize(width: 480, height: 420)
+        )
+        #expect(minEnforced.width == 480)
+        #expect(minEnforced.height == 420)
+
+        #expect(!WindowTransitionMath.isSignificantlyDifferent(current, current.offsetBy(dx: 1, dy: -1)))
+        #expect(WindowTransitionMath.isSignificantlyDifferent(current, current.offsetBy(dx: 5, dy: 0)))
+
+        #expect(AppDesign.gridMinCardWidth == AppDesign.gridCardWidth)
+        #expect(AppDesign.gridMaxCardWidth == AppDesign.gridCardWidth)
     }
 }

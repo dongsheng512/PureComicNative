@@ -712,6 +712,42 @@ impl LibraryStore {
         Ok(())
     }
 
+    pub fn set_collection_cover(&mut self, id: &str, entry_id: Option<&str>) -> AppResult<()> {
+        let Some(col) = self.collections.iter_mut().find(|c| c.id == id) else {
+            return Err(AppError::not_found("没有这个合集"));
+        };
+        if let Some(eid) = entry_id {
+            if !col.entry_ids.iter().any(|x| x == eid) {
+                return Err(AppError::invalid("封面必须在当前合集内"));
+            }
+            col.cover_entry_id = Some(eid.to_string());
+        } else {
+            col.cover_entry_id = None;
+        }
+        self.save()?;
+        Ok(())
+    }
+
+    pub fn set_collection_order(&mut self, id: &str, entry_ids: &[String]) -> AppResult<()> {
+        let Some(col) = self.collections.iter_mut().find(|c| c.id == id) else {
+            return Err(AppError::not_found("没有这个合集"));
+        };
+        let mut next: Vec<String> = Vec::with_capacity(col.entry_ids.len());
+        for eid in entry_ids {
+            if col.entry_ids.iter().any(|x| x == eid) && !next.iter().any(|x| x == eid) {
+                next.push(eid.clone());
+            }
+        }
+        for existing in &col.entry_ids {
+            if !next.iter().any(|x| x == existing) {
+                next.push(existing.clone());
+            }
+        }
+        col.entry_ids = next;
+        self.save()?;
+        Ok(())
+    }
+
     fn clean_member_ids(&self, entry_ids: &[String]) -> Vec<String> {
         let mut out = Vec::new();
         for id in entry_ids {
@@ -1762,6 +1798,61 @@ mod tests {
         store.remove(&ea.id).unwrap();
         let left = LibraryStore::open(&cfg).unwrap();
         assert_eq!(left.collections[0].entry_ids, vec![eb.id]);
+    }
+
+    #[test]
+    fn collection_set_cover_and_set_order_validate_and_preserve_members() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        let a = tmp.path().join("vol_1");
+        let b = tmp.path().join("vol_2");
+        let c = tmp.path().join("vol_3");
+        for dir in [&a, &b, &c] {
+            std::fs::create_dir_all(dir).unwrap();
+            write_tiny_png(&dir.join("001.png"));
+        }
+        let mut store = LibraryStore::open(&cfg).unwrap();
+        let ea = store.upsert_path(&a, &cfg).unwrap();
+        let eb = store.upsert_path(&b, &cfg).unwrap();
+        let ec = store.upsert_path(&c, &cfg).unwrap();
+        let col = store
+            .create_collection("系列", &[ec.id.clone(), ea.id.clone(), eb.id.clone()])
+            .unwrap();
+
+        // Reject cover outside collection
+        assert!(store
+            .set_collection_cover(&col.id, Some("missing"))
+            .is_err());
+
+        // Set valid cover and persist
+        store.set_collection_cover(&col.id, Some(&eb.id)).unwrap();
+        let reloaded = LibraryStore::open(&cfg).unwrap();
+        assert_eq!(
+            reloaded.collections[0].cover_entry_id.as_deref(),
+            Some(eb.id.as_str())
+        );
+
+        // Clear cover
+        store.set_collection_cover(&col.id, None).unwrap();
+        assert_eq!(store.collections[0].cover_entry_id, None);
+
+        // Partial order with duplicate & foreign id must preserve all existing members
+        store
+            .set_collection_order(
+                &col.id,
+                &[
+                    eb.id.clone(),
+                    "foreign".to_string(),
+                    eb.id.clone(),
+                    ea.id.clone(),
+                ],
+            )
+            .unwrap();
+        let ordered = LibraryStore::open(&cfg).unwrap();
+        assert_eq!(
+            ordered.collections[0].entry_ids,
+            vec![eb.id.clone(), ea.id.clone(), ec.id.clone()]
+        );
     }
 
     fn write_solid_png(path: &Path, color: [u8; 3]) {

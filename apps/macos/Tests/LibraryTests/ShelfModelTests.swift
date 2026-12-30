@@ -291,4 +291,55 @@ struct ShelfModelTests {
         #expect(L10n.tr("tab.library", language: .en) == "Library")
         #expect(L10n.tr("reader.mode.webtoon", language: .en) == "Webtoon")
     }
+
+    @Test("CollectionSmartHelper sorts naturally, normalizes titles, suggests names, and clusters series")
+    func collectionSmartHelperBasics() {
+        let v10 = makeEntry(id: "v10", title: "少爺的時代 卷10.cbz", pageCount: 100)
+        let v2 = makeEntry(id: "v2", title: "少爺的時代 卷2.cbz", pageCount: 100)
+        let v1 = makeEntry(id: "v1", title: "少爺的時代 卷1.cbz", pageCount: 100)
+        #expect(CollectionSmartHelper.naturalSort([v10, v2, v1]).map(\.id) == ["v1", "v2", "v10"])
+
+        #expect(CollectionSmartHelper.normalizeSeriesTitle("海贼王 第01卷.cbz") == "海贼王")
+        #expect(CollectionSmartHelper.normalizeSeriesTitle("[尾田荣一郎] One Piece Vol. 12.zip") == "One Piece")
+        #expect(CollectionSmartHelper.normalizeSeriesTitle("【汉化】走路的人（全一卷）.pdf") == "走路的人")
+        #expect(CollectionSmartHelper.normalizeSeriesTitle("Chainsaw Man Ch. 05") == "Chainsaw Man")
+        #expect(CollectionSmartHelper.normalizeSeriesTitle("Dandadan - 03") == "Dandadan")
+
+        #expect(CollectionSmartHelper.suggestCollectionTitle(for: [v1, v2, v10]) == "少爺的時代")
+
+        let a = LibraryEntry(id: "a", path: "/Users/me/SeriesX/a.cbz", kind: "cbz", title: "Alpha_01", pageCount: 10, addedAt: "2026-01-01T00:00:00Z")
+        let b = LibraryEntry(id: "b", path: "/Users/me/SeriesX/b.cbz", kind: "cbz", title: "Beta_02", pageCount: 10, addedAt: "2026-01-01T00:00:00Z")
+        #expect(CollectionSmartHelper.suggestCollectionTitle(for: [a, b]) == "SeriesX")
+
+        let genericA = LibraryEntry(id: "ga", path: "/Users/me/Downloads/ga.cbz", kind: "cbz", title: "Alpha_01", pageCount: 10, addedAt: "2026-01-01T00:00:00Z")
+        let genericB = LibraryEntry(id: "gb", path: "/Users/me/Downloads/gb.cbz", kind: "cbz", title: "Beta_02", pageCount: 10, addedAt: "2026-01-01T00:00:00Z")
+        #expect(CollectionSmartHelper.suggestCollectionTitle(for: [genericA, genericB]) == "Alpha")
+
+        // Clustering excludes grouped entries and singletons
+        let grouped = makeEntry(id: "g1", title: "少爺的時代 卷3.cbz", pageCount: 100)
+        let solo = makeEntry(id: "solo", title: "孤本漫画 卷01", pageCount: 100)
+        let op1 = makeEntry(id: "op1", title: "海贼王 Vol.1", pageCount: 100)
+        let op2 = makeEntry(id: "op2", title: "海贼王 Vol.2", pageCount: 100)
+        let col = LibraryCollection(id: "c1", title: "已有", entryIds: [grouped.id])
+        let suggestions = CollectionSmartHelper.detectSeriesSuggestions(
+            entries: [v10, v1, v2, grouped, solo, op2, op1],
+            collections: [col]
+        )
+        #expect(suggestions.count == 2)
+        #expect(suggestions[0].suggestedTitle == "少爺的時代")
+        #expect(suggestions[0].entries.map(\.id) == ["v1", "v2", "v10"])
+        #expect(suggestions[1].suggestedTitle == "海贼王")
+        #expect(suggestions[1].entries.map(\.id) == ["op1", "op2"])
+
+        let encoded = CollectionSmartHelper.encodeDraggedBookIds(["id1", "id2"])
+        #expect(CollectionSmartHelper.decodeDraggedBookIds(encoded) == ["id1", "id2"])
+        #expect(CollectionSmartHelper.decodeDraggedBookIds("plain text") == nil)
+
+        #expect(CollectionSmartHelper.reorderedIds(["a", "b", "c", "d"], moving: "d", to: "b") == ["a", "d", "b", "c"])
+        #expect(CollectionSmartHelper.reorderedIds(["a", "b", "c", "d"], moving: "a", to: "c") == ["b", "c", "a", "d"])
+        #expect(CollectionSmartHelper.reorderedIds(["a", "b", "c"], moving: "b", to: "b") == ["a", "b", "c"])
+        #expect(CollectionSmartHelper.reorderedIds(["a", "b", "c"], moving: "x", to: "b") == ["a", "b", "c"])
+        #expect(CollectionSmartHelper.decodeDraggedCollectionVolumeId(CollectionSmartHelper.dragCollectionVolumePrefix + "vol-2") == "vol-2")
+        #expect(CollectionSmartHelper.decodeDraggedCollectionVolumeId("purecomic-book-id:vol-2") == nil)
+    }
 }

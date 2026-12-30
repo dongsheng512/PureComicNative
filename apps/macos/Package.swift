@@ -53,7 +53,7 @@ let package = Package(
         ),
         .testTarget(
             name: "EnhanceTests",
-            dependencies: ["Enhance", "DaemonClient"]
+            dependencies: ["Enhance", "DaemonClient", "DesignSystem"]
         ),
     ]
 )

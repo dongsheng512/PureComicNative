@@ -18,6 +18,7 @@ public enum CacheViewTab: String, CaseIterable, Identifiable {
 public struct CacheManagerView: View {
     @Bindable var vm: EnhanceViewModel
     @State private var tab: CacheViewTab = .byBook
+    @State private var showClearAllConfirm = false
 
     public init(vm: EnhanceViewModel) {
         self.vm = vm
@@ -27,6 +28,27 @@ public struct CacheManagerView: View {
         VStack(spacing: 0) {
             if let ov = vm.cacheOverview {
                 storageHeader(ov)
+                Divider()
+            }
+
+            if let feedback = vm.lastCacheFeedback {
+                HStack(spacing: 8) {
+                    Image(systemName: "checkmark.circle.fill")
+                        .foregroundStyle(.green)
+                    Text(feedback)
+                        .font(.caption.weight(.medium))
+                    Spacer()
+                    Button {
+                        vm.lastCacheFeedback = nil
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                    }
+                    .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 7)
+                .background(Color.green.opacity(0.10))
                 Divider()
             }
 
@@ -42,11 +64,23 @@ public struct CacheManagerView: View {
         .task {
             await vm.refreshCache()
         }
+        .alert("释放全部可回收缓存", isPresented: $showClearAllConfirm) {
+            Button("确认清理", role: .destructive) {
+                Task { await vm.clearAllReclaimableCaches() }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            if let ov = vm.cacheOverview {
+                Text("将清理全部可安全回收的缓存（约 \(EnhanceFormatters.formatBytes(ov.reclaimableBytes))），正在进行的任务与书库原文件不受影响。")
+            } else {
+                Text("将清理全部可安全回收的缓存，正在进行的任务与书库原文件不受影响。")
+            }
+        }
     }
 
     private func storageHeader(_ ov: CacheOverview) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline) {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("已用缓存 \(EnhanceFormatters.formatBytes(ov.totalBytes))")
                         .font(.headline.monospacedDigit())
@@ -65,7 +99,19 @@ public struct CacheManagerView: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 150)
+                .frame(width: 132)
+
+                Button {
+                    showClearAllConfirm = true
+                } label: {
+                    if vm.isClearingCache {
+                        ProgressView().controlSize(.small)
+                    } else {
+                        Text("一键清理")
+                    }
+                }
+                .controlSize(.small)
+                .disabled(ov.reclaimableBytes == 0 || vm.isClearingCache)
 
                 Button {
                     Task { await vm.refreshCache() }
@@ -86,6 +132,24 @@ public struct CacheManagerView: View {
                 },
                 totalBytes: ov.totalBytes
             )
+
+            // Color legend so segments are readable in both tabs
+            HStack(spacing: 12) {
+                ForEach(ov.groups) { g in
+                    HStack(spacing: 4) {
+                        Circle()
+                            .fill(groupColor(g.id))
+                            .frame(width: 7, height: 7)
+                        Text(shortGroupLabel(g.id))
+                            .foregroundStyle(.secondary)
+                        Text(EnhanceFormatters.formatBytes(g.bytes))
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                    }
+                    .font(.caption2)
+                }
+                Spacer()
+            }
         }
         .padding(14)
     }

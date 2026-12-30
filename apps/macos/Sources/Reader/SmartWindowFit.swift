@@ -1,4 +1,5 @@
 import AppKit
+import DesignSystem
 import Foundation
 
 public struct ContentSize: Sendable, Equatable {
@@ -58,7 +59,8 @@ public enum SmartWindowFitMath {
         chromeHeight: CGFloat,
         visibleFrame: CGRect,
         currentOrigin: CGPoint? = nil,
-        center: Bool = false
+        center: Bool = false,
+        anchorFrame: CGRect? = nil
     ) -> CGRect {
         let contentW = max(1, content.width)
         let contentH = max(1, content.height)
@@ -70,6 +72,15 @@ public enum SmartWindowFitMath {
         let fitScale = min(maxW / contentW, availH / contentH)
         let winW = max(minWindowSize.width, min(maxW, round(contentW * fitScale)))
         let winH = max(minWindowSize.height, min(maxH, round(contentH * fitScale) + chromeHeight))
+
+        if !center, let anchorFrame {
+            return WindowTransitionMath.anchoredFrame(
+                for: CGSize(width: winW, height: winH),
+                from: anchorFrame,
+                visibleFrame: visibleFrame,
+                minSize: minWindowSize
+            )
+        }
 
         let minX = visibleFrame.minX
         let minY = visibleFrame.minY
@@ -124,15 +135,21 @@ public final class SmartWindowController {
             chromeHeight: chromeHeight,
             visibleFrame: visibleFrame,
             currentOrigin: window.frame.origin,
-            center: center
+            center: center,
+            anchorFrame: center ? nil : window.frame
         )
-        window.setFrame(target, display: true, animate: true)
+        WindowTransitionAnimator.animate(window, to: target)
+    }
+
+    public func takeSavedFrame() -> CGRect? {
+        let frame = savedFrame
+        savedFrame = nil
+        return frame
     }
 
     public func restoreIfNeeded(window: NSWindow?) {
-        guard let frame = savedFrame else { return }
-        savedFrame = nil
+        guard let frame = takeSavedFrame() else { return }
         guard let window, !window.styleMask.contains(.fullScreen) else { return }
-        window.setFrame(frame, display: true, animate: true)
+        WindowTransitionAnimator.animate(window, to: frame)
     }
 }

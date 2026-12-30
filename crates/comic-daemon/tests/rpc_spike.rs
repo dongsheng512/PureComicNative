@@ -209,6 +209,35 @@ fn library_collections_scan_and_external_validation() {
     );
     assert_eq!(moved["result"]["ok"], true);
 
+    let set_cover = rpc_call(
+        &mut stdin,
+        &mut reader,
+        11,
+        "library.collection.set_cover",
+        json!({ "id": col_id, "entryId": id2 }),
+    );
+    assert_eq!(set_cover["result"]["ok"], true);
+
+    let set_order = rpc_call(
+        &mut stdin,
+        &mut reader,
+        12,
+        "library.collection.set_order",
+        json!({ "id": col_id, "entryIds": [id1, id2] }),
+    );
+    assert_eq!(set_order["result"]["ok"], true);
+
+    let listed_after_order = rpc_call(&mut stdin, &mut reader, 13, "library.list", json!({}));
+    let cols = listed_after_order["result"]["collections"]
+        .as_array()
+        .unwrap();
+    let updated_col = cols
+        .iter()
+        .find(|c| c["id"].as_str() == Some(col_id.as_str()))
+        .unwrap();
+    assert_eq!(updated_col["coverEntryId"].as_str(), Some(id2.as_str()));
+    assert_eq!(updated_col["entryIds"], json!([id1, id2]));
+
     let removed_from_col = rpc_call(
         &mut stdin,
         &mut reader,

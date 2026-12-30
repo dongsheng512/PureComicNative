@@ -17,6 +17,7 @@ public struct NoiseOption: Identifiable, Equatable, Sendable {
 public struct EngineProfile: Identifiable, Equatable, Sendable {
     public let id: String
     public let displayName: String
+    public let sceneTag: String
     public let subtitle: String
     public let recommended: Bool
     public let available: Bool
@@ -100,7 +101,8 @@ public enum EngineCatalog {
             return EngineProfile(
                 id: id,
                 displayName: "MangaJaNai",
-                subtitle: "2× 黑白网点精修 · 黑墨白纸 · 极速",
+                sceneTag: "黑白漫专精",
+                subtitle: "保留细腻网点 · 黑墨白纸 · 极速",
                 recommended: false,
                 available: info?.available ?? true,
                 detail: info?.detail ?? "",
@@ -112,7 +114,8 @@ public enum EngineCatalog {
             return EngineProfile(
                 id: id,
                 displayName: "SPAN 2×",
-                subtitle: "2× 极速原味 · 保留水彩纸纹与笔触",
+                sceneTag: "水彩 / 原味",
+                subtitle: "保留水彩纸纹与笔触 · 极速不改原画风",
                 recommended: false,
                 available: info?.available ?? true,
                 detail: info?.detail ?? "",
@@ -124,7 +127,8 @@ public enum EngineCatalog {
             return EngineProfile(
                 id: "apisr-coreml",
                 displayName: "APISR",
-                subtitle: "2×/4× 通用精修主力 · 线条锐利自然",
+                sceneTag: "全能精修",
+                subtitle: "彩漫与黑白漫均佳 · 线条锐利干净",
                 recommended: true,
                 available: info?.available ?? true,
                 detail: info?.detail ?? "",

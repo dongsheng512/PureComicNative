@@ -159,8 +159,11 @@ pub(crate) fn apply_bw_ink_paper_levels(img: &mut RgbImage) {
         return;
     }
 
-    let black = if p5 <= 6 { 6.0_f32 } else { 18.0_f32 };
-    let white = if p95 >= 253 { 246.0_f32 } else { 242.0_f32 };
+    let black = (f32::from(p5) - 2.0).clamp(0.0, 18.0);
+    let white = (f32::from(p95) + 2.0).clamp(242.0, 255.0);
+    if black < 1.0 && white > 254.0 {
+        return;
+    }
     let scale = 255.0_f32 / (white - black);
     let mut lut = [0u8; 256];
     for (v, entry) in lut.iter_mut().enumerate() {
@@ -176,6 +179,7 @@ fn infer_rgb(
     rgb: &RgbImage,
     ctx: InferContext,
     cancel: &CancellationToken,
+    is_legacy_1600p: bool,
 ) -> Result<RgbImage, EngineError> {
     if cancel.is_cancelled() {
         return Err(EngineError::Cancelled);
@@ -186,11 +190,7 @@ fn infer_rgb(
             rgb.width(),
             rgb.height(),
         );
-    let mut out = if !is_manga_gray
-        && paths::resolve_mangajanai_coreml_model()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().contains("1600p")))
-            .unwrap_or(false)
-    {
+    let mut out = if !is_manga_gray && is_legacy_1600p {
         return infer_color_fallback(rgb, ctx.blend, cancel);
     } else {
         tensor_coreml::enhance_rgb(SLOT_MANGAJANAI, SCALE, "MangaJaNai", rgb, ctx.blend, cancel)?
@@ -209,6 +209,12 @@ pub struct MangaJanaiCoreMlEngine {
 impl MangaJanaiCoreMlEngine {
     pub fn new(model_path: PathBuf) -> Self {
         Self { model_path }
+    }
+
+    fn is_legacy_1600p_path(path: &std::path::Path) -> bool {
+        path.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.contains("1600p"))
     }
 
     fn load(&self) -> Result<(), EngineError> {
@@ -248,7 +254,8 @@ impl UpscaleEngine for MangaJanaiCoreMlEngine {
             EngineAvailability::MissingBinary => EngineStatus {
                 id: LABEL.into(),
                 available: false,
-                detail: "未找到 MangaJaNai Core ML 模型（2x_IllustrationJaNai_V3detail_SPAN_S）".into(),
+                detail: "未找到 MangaJaNai Core ML 模型（2x_IllustrationJaNai_V3detail_SPAN_S）"
+                    .into(),
                 version: None,
                 threads: None,
                 mode: None,
@@ -301,6 +308,7 @@ impl UpscaleEngine for MangaJanaiCoreMlEngine {
         cancel: CancellationToken,
     ) -> Result<EnhanceBatchResult, EngineError> {
         let engine = self.clone();
+        let is_legacy_1600p = Self::is_legacy_1600p_path(&self.model_path);
         crate::coreml_runner::run_coreml_batch(
             LABEL,
             &COREML_BATCH_LOCK,
@@ -312,7 +320,7 @@ impl UpscaleEngine for MangaJanaiCoreMlEngine {
             req,
             cancel,
             move |_noise| engine.load(),
-            infer_rgb,
+            move |rgb, ctx, cancel| infer_rgb(rgb, ctx, cancel, is_legacy_1600p),
         )
         .await
     }
@@ -361,7 +369,7 @@ mod tests {
         }
         apply_bw_ink_paper_levels(&mut washed);
         assert!(washed.get_pixel(0, 0).0[0] <= 4);
-        assert_eq!(washed.get_pixel(0, 60).0[0], 255);
+        assert!(washed.get_pixel(0, 60).0[0] >= 252);
         let mid = washed.get_pixel(0, 32).0[0];
         assert!((115..=135).contains(&mid), "unexpected midtone {mid}");
 
@@ -388,14 +396,66 @@ mod tests {
         let light_orig = light.clone();
         apply_bw_ink_paper_levels(&mut light);
         assert_eq!(light.as_raw(), light_orig.as_raw());
+
+        // Clean digital B&W page (p5=0, p95=255): must remain untouched
+        let mut clean_digital = RgbImage::new(64, 64);
+        for y in 0..64u32 {
+            for x in 0..64u32 {
+                let v = if y < 16 {
+                    0
+                } else if y < 48 {
+                    128
+                } else {
+                    255
+                };
+                clean_digital.put_pixel(x, y, Rgb([v, v, v]));
+            }
+        }
+        let clean_orig = clean_digital.clone();
+        apply_bw_ink_paper_levels(&mut clean_digital);
+        assert_eq!(clean_digital.as_raw(), clean_orig.as_raw());
+
+        // Adjacent p5=6 and p5=7 pages must transition smoothly (no hard step jump)
+        let make_page = |p5_val: u8| {
+            let mut img = RgbImage::new(64, 64);
+            for y in 0..64u32 {
+                for x in 0..64u32 {
+                    let v = if y < 16 {
+                        p5_val
+                    } else if y == 32 && x == 32 {
+                        12
+                    } else if y < 48 {
+                        128
+                    } else {
+                        245
+                    };
+                    img.put_pixel(x, y, Rgb([v, v, v]));
+                }
+            }
+            img
+        };
+        let mut p6 = make_page(6);
+        let mut p7 = make_page(7);
+        apply_bw_ink_paper_levels(&mut p6);
+        apply_bw_ink_paper_levels(&mut p7);
+        let v6 = i16::from(p6.get_pixel(32, 32).0[0]);
+        let v7 = i16::from(p7.get_pixel(32, 32).0[0]);
+        assert!(
+            (v6 - v7).abs() <= 4,
+            "discontinuity between p5=6 ({v6}) and p5=7 ({v7})"
+        );
     }
 
     #[test]
     fn color_page_preserves_color_and_scales_2x() {
         let _guard = tensor_coreml::test_lock();
-        if let Some(model) = smoke_model_path() {
+        let is_legacy_1600p = if let Some(model) = smoke_model_path() {
+            let legacy = MangaJanaiCoreMlEngine::is_legacy_1600p_path(&model);
             MangaJanaiCoreMlEngine::new(model).load().unwrap();
-        }
+            legacy
+        } else {
+            true
+        };
         let img = RgbImage::from_pixel(64, 48, Rgb([220, 40, 60]));
         assert!(!crate::jpeg_encode::is_gray_rgb(
             img.as_raw(),
@@ -409,6 +469,7 @@ mod tests {
                 blend: true,
             },
             &CancellationToken::new(),
+            is_legacy_1600p,
         )
         .unwrap();
         assert_eq!(out.dimensions(), (128, 96));
@@ -463,6 +524,7 @@ mod tests {
         let inp = dir.path().join("in.png");
         let out = dir.path().join("out.jpg");
         image::DynamicImage::ImageRgb8(img).save(&inp).unwrap();
+        let is_legacy_1600p = MangaJanaiCoreMlEngine::is_legacy_1600p_path(&model);
         let engine = MangaJanaiCoreMlEngine::new(model);
         engine.load().unwrap();
         crate::coreml_runner::run_single_file(
@@ -476,7 +538,7 @@ mod tests {
             false,
             true,
             &CancellationToken::new(),
-            infer_rgb,
+            move |rgb, ctx, cancel| infer_rgb(rgb, ctx, cancel, is_legacy_1600p),
         )
         .unwrap();
         let got = image::open(&out).unwrap().to_rgb8();

@@ -118,15 +118,19 @@ public final class LibraryViewModel {
     public var openedCollectionId: String?
     public var isSelectionMode: Bool = false
     public var selectedEntryIds: Set<String> = []
+    public var lastSelectedEntryId: String?
 
     public var isLoading: Bool = false
     public var isSyncingWatchFolders: Bool = false
+    public var lastWatchSyncSummary: String?
     public var watchFolders: [String] {
         didSet { LibraryPrefsStore.saveWatchFolders(watchFolders) }
     }
 
     public var scanPreview: LibraryScanPreview?
     public var showWatchFoldersSheet: Bool = false
+    public var showSmartOrganizeSheet: Bool = false
+    public var pendingDissolveCollection: LibraryCollection?
     public var collectionNameDialog: CollectionNameDialogMode?
     public var pendingExternalOpen: PendingExternalOpen?
 
@@ -290,10 +294,22 @@ public final class LibraryViewModel {
         }
     }
 
-    public func confirmScanImport(paths: [String]) async {
+    public func confirmScanImport(paths: [String], collectionTitle: String? = nil) async {
         scanPreview = nil
         guard !paths.isEmpty else { return }
-        await runBatchImport(paths: paths)
+        let imported = await runBatchImport(paths: paths)
+        let trimmedTitle = collectionTitle?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if !trimmedTitle.isEmpty {
+            let targetPaths = Set(paths)
+            var matched = entries.filter { targetPaths.contains($0.path) }
+            if matched.isEmpty {
+                matched = imported
+            }
+            let orderedIds = CollectionSmartHelper.naturalSort(matched).map(\.id)
+            if !orderedIds.isEmpty {
+                await createCollection(title: trimmedTitle, entryIds: orderedIds)
+            }
+        }
     }
 
     public func handleDrop(providers: [NSItemProvider]) -> Bool {
@@ -340,8 +356,9 @@ public final class LibraryViewModel {
         importCancelled = true
     }
 
-    private func runBatchImport(paths: [String]) async {
-        guard !paths.isEmpty else { return }
+    @discardableResult
+    private func runBatchImport(paths: [String]) async -> [LibraryEntry] {
+        guard !paths.isEmpty else { return [] }
         importDismissTask?.cancel()
         importCancelled = false
         let modalId = UUID()
@@ -402,7 +419,7 @@ public final class LibraryViewModel {
                 completed: importedEntries.count + failures.count,
                 total: total
             )
-            return
+            return importedEntries
         }
 
         if total == 1 {
@@ -486,6 +503,7 @@ public final class LibraryViewModel {
                 )
             }
         }
+        return importedEntries
     }
 
     // MARK: - Watch Folders
@@ -525,11 +543,16 @@ public final class LibraryViewModel {
         if !newPaths.isEmpty {
             do {
                 let res = try await client.importLibraryPaths(newPaths)
-                bannerMessage = "扫描目录同步：\(res.message)"
+                let summary = "同步完成：\(res.message)"
+                lastWatchSyncSummary = summary
+                bannerMessage = "扫描目录\(summary)"
                 await loadLibrary()
             } catch {
+                lastWatchSyncSummary = "同步失败：\(error.localizedDescription)"
                 errorMessage = error.localizedDescription
             }
+        } else {
+            lastWatchSyncSummary = "已是最新，未发现新漫画"
         }
     }
 
@@ -542,12 +565,41 @@ public final class LibraryViewModel {
         }
     }
 
+    public var ungroupedEntries: [LibraryEntry] {
+        var grouped = Set<String>()
+        for col in collections {
+            for id in col.entryIds {
+                grouped.insert(id)
+            }
+        }
+        return CollectionSmartHelper.naturalSort(entries.filter { !grouped.contains($0.id) })
+    }
+
+    public func orderedEntries(for ids: [String]) -> [LibraryEntry] {
+        let wanted = Set(ids)
+        let matched = entries.filter { wanted.contains($0.id) }
+        return CollectionSmartHelper.naturalSort(matched)
+    }
+
+    public func openCreateCollectionDialog(for ids: [String]) {
+        let ordered = orderedEntries(for: ids).map(\.id)
+        guard !ordered.isEmpty else { return }
+        collectionNameDialog = .create(entryIds: ordered)
+    }
+
     public func selectAllVisible() {
         selectedEntryIds = Set(selectableEntryIds)
     }
 
     public func clearSelection() {
         selectedEntryIds.removeAll()
+        lastSelectedEntryId = nil
+    }
+
+    public func exitSelectionMode() {
+        isSelectionMode = false
+        selectedEntryIds.removeAll()
+        lastSelectedEntryId = nil
     }
 
     public func openBook(_ entry: LibraryEntry) async {
@@ -597,13 +649,15 @@ public final class LibraryViewModel {
         }
     }
 
-    public func createCollection(title: String, entryIds: [String]) async {
+    public func createCollection(title: String, entryIds: [String], coverEntryId: String? = nil) async {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty, !entryIds.isEmpty else { return }
         do {
-            _ = try await client.createLibraryCollection(title: trimmed, entryIds: entryIds)
-            isSelectionMode = false
-            selectedEntryIds.removeAll()
+            let col = try await client.createLibraryCollection(title: trimmed, entryIds: entryIds)
+            if let coverEntryId, coverEntryId != entryIds.first, entryIds.contains(coverEntryId) {
+                try await client.setLibraryCollectionCover(id: col.id, entryId: coverEntryId)
+            }
+            exitSelectionMode()
             bannerMessage = "已创建合集「\(trimmed)」"
             await loadLibrary()
         } catch {
@@ -611,12 +665,32 @@ public final class LibraryViewModel {
         }
     }
 
+    public func createCollectionsBatch(_ items: [(title: String, entryIds: [String])]) async {
+        var created = 0
+        for item in items {
+            let trimmed = item.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, !item.entryIds.isEmpty else { continue }
+            do {
+                _ = try await client.createLibraryCollection(title: trimmed, entryIds: item.entryIds)
+                created += 1
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        if created > 0 {
+            exitSelectionMode()
+            bannerMessage = "已智能创建 \(created) 个合集"
+            await loadLibrary()
+        }
+    }
+
     public func addEntries(_ entryIds: [String], toCollection collectionId: String) async {
         guard !entryIds.isEmpty else { return }
+        let ordered = orderedEntries(for: entryIds).map(\.id)
+        let payload = ordered.isEmpty ? entryIds : ordered
         do {
-            try await client.addLibraryCollectionEntries(id: collectionId, entryIds: entryIds)
-            isSelectionMode = false
-            selectedEntryIds.removeAll()
+            try await client.addLibraryCollectionEntries(id: collectionId, entryIds: payload)
+            exitSelectionMode()
             let title = collections.first(where: { $0.id == collectionId })?.title ?? "合集"
             bannerMessage = "已加入「\(title)」"
             await loadLibrary()
@@ -697,6 +771,52 @@ public final class LibraryViewModel {
         }
     }
 
+    public func setCollectionCover(id: String, entryId: String?) async {
+        do {
+            try await client.setLibraryCollectionCover(id: id, entryId: entryId)
+            bannerMessage = "已更新合集封面"
+            await loadLibrary()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func setCollectionOrder(id: String, entryIds: [String], toastMessage: String? = nil) async {
+        guard let colIdx = collections.firstIndex(where: { $0.id == id }) else { return }
+        let previous = collections[colIdx]
+        guard previous.entryIds != entryIds else { return }
+        collections[colIdx] = LibraryCollection(
+            id: previous.id,
+            title: previous.title,
+            entryIds: entryIds,
+            coverEntryId: previous.coverEntryId
+        )
+        do {
+            try await client.setLibraryCollectionOrder(id: id, entryIds: entryIds)
+            if let toastMessage {
+                bannerMessage = toastMessage
+            }
+            await loadLibrary()
+        } catch {
+            if let rollbackIdx = collections.firstIndex(where: { $0.id == id }) {
+                collections[rollbackIdx] = previous
+            }
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    public func sortCollectionNaturally(id: String) async {
+        guard let col = collections.first(where: { $0.id == id }) else { return }
+        let byId = Dictionary(uniqueKeysWithValues: entries.map { ($0.id, $0) })
+        let vols = col.entryIds.compactMap { byId[$0] }
+        let sortedIds = CollectionSmartHelper.naturalSort(vols).map(\.id)
+        guard sortedIds != col.entryIds else {
+            bannerMessage = "当前已按卷号排好"
+            return
+        }
+        await setCollectionOrder(id: id, entryIds: sortedIds, toastMessage: "已按卷号重新排序")
+    }
+
     public func revealInFinder(path: String) {
         let url = URL(fileURLWithPath: path)
         if FileManager.default.fileExists(atPath: path) {
@@ -717,6 +837,33 @@ public final class LibraryViewModel {
         } else {
             selectedEntryIds.insert(entryId)
         }
+        lastSelectedEntryId = entryId
+    }
+
+    public func selectWithModifiers(entryId: String, command: Bool, shift: Bool) {
+        if shift {
+            if !isSelectionMode {
+                isSelectionMode = true
+            }
+            let ordered = selectableEntryIds
+            if let anchor = lastSelectedEntryId,
+               let startIdx = ordered.firstIndex(of: anchor),
+               let endIdx = ordered.firstIndex(of: entryId) {
+                let lo = min(startIdx, endIdx)
+                let hi = max(startIdx, endIdx)
+                for idx in lo...hi {
+                    selectedEntryIds.insert(ordered[idx])
+                }
+            } else {
+                selectedEntryIds.insert(entryId)
+                lastSelectedEntryId = entryId
+            }
+            return
+        }
+        if command && !isSelectionMode {
+            isSelectionMode = true
+        }
+        toggleSelection(entryId)
     }
 
     // MARK: - External Finder Open

@@ -248,7 +248,7 @@ pub struct EnhanceParams {
 impl Default for EnhanceParams {
     fn default() -> Self {
         Self {
-            engine: EngineKind::RealCuganCoreMl,
+            engine: EngineKind::ApisrCoreMl,
             scale: ScaleFactor::X2,
             noise_level: 1,
             preset: QualityPreset::Balanced,

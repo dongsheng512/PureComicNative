@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 public enum AppAppearance: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -15,12 +16,37 @@ public enum AppAppearance: String, CaseIterable, Identifiable, Codable, Sendable
         }
     }
 
+    public var symbolName: String {
+        switch self {
+        case .system: return "circle.lefthalf.filled"
+        case .light: return "sun.max"
+        case .dark: return "moon"
+        }
+    }
+
     public var colorScheme: ColorScheme? {
         switch self {
         case .system: return nil
         case .light: return .light
         case .dark: return .dark
         }
+    }
+
+    public var nsAppearance: NSAppearance? {
+        switch self {
+        case .system: return nil
+        case .light: return NSAppearance(named: .aqua)
+        case .dark: return NSAppearance(named: .darkAqua)
+        }
+    }
+
+    public func toggled(effectiveScheme: ColorScheme) -> AppAppearance {
+        effectiveScheme == .dark ? .light : .dark
+    }
+
+    @MainActor
+    public func applyToApp() {
+        NSApp?.appearance = nsAppearance
     }
 
     private static let storageKey = "comic.app.appearance"
@@ -44,8 +70,9 @@ public enum AppDesign {
     public static let shelfHorizontalPadding: CGFloat = 24
     public static let progressBarHeight: CGFloat = 3
     public static let coverAspectRatio: CGFloat = 5.0 / 7.0
-    public static let gridMinCardWidth: CGFloat = 156
-    public static let gridMaxCardWidth: CGFloat = 196
+    public static let gridCardWidth: CGFloat = 168
+    public static let gridMinCardWidth: CGFloat = gridCardWidth
+    public static let gridMaxCardWidth: CGFloat = gridCardWidth
 }
 
 public struct StatusPill: View {

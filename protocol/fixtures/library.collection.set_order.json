@@ -1,0 +1,13 @@
+{
+  "method": "library.collection.set_order",
+  "request": {
+    "id": "col-001",
+    "entryIds": [
+      "book-002",
+      "book-001"
+    ]
+  },
+  "response": {
+    "ok": true
+  }
+}

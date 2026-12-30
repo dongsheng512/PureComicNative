@@ -59,6 +59,16 @@ struct CollectionDissolveParams: Encodable {
     let id: String
 }
 
+struct CollectionSetCoverParams: Encodable {
+    let id: String
+    let entryId: String?
+}
+
+struct CollectionSetOrderParams: Encodable {
+    let id: String
+    let entryIds: [String]
+}
+
 struct ValidateExternalOpenPathParams: Encodable {
     let path: String
 }

@@ -244,7 +244,7 @@ impl EngineHub {
                 if self.allow_mock {
                     return Ok(self.mock.clone());
                 }
-                Err("未找到 MangaJaNai Core ML 模型（2x_MangaJaNai_1600p）".into())
+                Err("未找到 MangaJaNai Core ML 模型（2x_IllustrationJaNai_V3detail_SPAN_S）".into())
             }
             EngineKind::RealCugan => {
                 if let Some(e) = &self.realcugan {
@@ -330,7 +330,7 @@ impl EngineHub {
         let apisr_ok = self.apisr_coreml.is_some();
         out.push(EngineInfo {
             id: "apisr-coreml".into(),
-            label: "APISR RRDB（彩漫精修 / ANE）".into(),
+            label: "APISR RRDB（全能精修 / ANE）".into(),
             available: apisr_ok,
             detail: self.status_for(EngineKind::ApisrCoreMl).detail,
             scales: apisr_scales_from_installed(self.apisr_has_2x, self.apisr_has_4x),
@@ -342,13 +342,13 @@ impl EngineHub {
         let mangajanai_ok = self.mangajanai_coreml.is_some();
         out.push(EngineInfo {
             id: "mangajanai-coreml".into(),
-            label: "MangaJaNai 2×（黑白网点 / 智能护色）".into(),
+            label: "MangaJaNai 2×（黑白网点 / 黑墨白纸）".into(),
             available: mangajanai_ok,
             detail: self.status_for(EngineKind::MangaJanaiCoreMl).detail,
             scales: vec![2],
             models: vec![EngineModelInfo {
-                id: "1600p".into(),
-                label: "1600p · 2×".into(),
+                id: "v3detail-span".into(),
+                label: "V3detail SPAN_S · 2×".into(),
             }],
         });
         let cm_ok = self.waifu2x_coreml.is_some();

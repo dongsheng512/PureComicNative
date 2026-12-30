@@ -124,16 +124,25 @@ struct PureComicApp: App {
 
     var body: some Scene {
         WindowGroup("PureComic") {
-            Group {
+            ZStack {
                 switch coordinator.route {
                 case .library:
                     MainWorkspaceView(coordinator: coordinator)
+                        .transition(.opacity)
+                        .zIndex(0)
                 case .reader:
                     ReaderRootView(vm: coordinator.readerVM)
+                        .transition(.opacity)
+                        .zIndex(1)
                 }
             }
             .preferredColorScheme(coordinator.appearance.colorScheme)
-            .frame(minWidth: 960, minHeight: 640)
+            .frame(minWidth: 480, minHeight: 420)
+            .background(
+                HostWindowObserver { window in
+                    coordinator.attachHostWindow(window)
+                }
+            )
             .task {
                 appDelegate.coordinator = coordinator
                 appDelegate.flushBufferedURLsIfNeeded()
@@ -201,155 +210,6 @@ struct PureComicApp: App {
 
         Settings {
             NativeSettingsView(coordinator: coordinator)
-        }
-    }
-}
-
-private struct NativeSettingsView: View {
-    @Bindable var coordinator: AppCoordinator
-    @State private var workRootPath: String = ""
-    @State private var migrationStatus: String?
-
-    var body: some View {
-        TabView {
-            generalTab
-                .tabItem {
-                    Label("通用", systemImage: "gearshape")
-                }
-
-            watchFoldersTab
-                .tabItem {
-                    Label("扫描目录", systemImage: "folder.badge.gearshape")
-                }
-
-            CacheManagerView(vm: coordinator.enhanceVM)
-                .tabItem {
-                    Label("缓存", systemImage: "internaldrive")
-                }
-
-            DiagnosticsView(
-                vm: coordinator.enhanceVM,
-                daemonPid: coordinator.daemonPid,
-                restartCount: coordinator.restartCount,
-                protocolVersion: coordinator.daemonProtocolVersion,
-                protocolWarning: coordinator.protocolWarning
-            )
-            .tabItem {
-                Label("诊断", systemImage: "stethoscope")
-            }
-        }
-        .frame(width: 680, height: 480)
-        .preferredColorScheme(coordinator.appearance.colorScheme)
-        .task {
-            workRootPath = await coordinator.client.resolvedWorkRootPath()
-        }
-    }
-
-    private var generalTab: some View {
-        Form {
-            Section("外观") {
-                Picker("应用主题", selection: $coordinator.appearance) {
-                    ForEach(AppAppearance.allCases) { mode in
-                        Text(mode.label).tag(mode)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                LabeledContent("界面语言") {
-                    Text("简体中文")
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Section("阅读器") {
-                Picker("页面显示方案", selection: Binding(
-                    get: { coordinator.readerVM.displayStyle },
-                    set: { coordinator.readerVM.displayStyle = $0 }
-                )) {
-                    ForEach(ReaderDisplayStyle.allCases) { style in
-                        Text(style.label).tag(style)
-                    }
-                }
-                .pickerStyle(.segmented)
-
-                Text(coordinator.readerVM.displayStyle.summary)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-
-            Section("数据与迁移") {
-                LabeledContent("数据目录") {
-                    Text(workRootPath.isEmpty ? "加载中..." : workRootPath)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                }
-
-                HStack {
-                    Button("导入旧版阅读偏好 (JSON)…") {
-                        importLegacyPrefs()
-                    }
-                    if let status = migrationStatus {
-                        Text(status)
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private var watchFoldersTab: some View {
-        Form {
-            Section("自动扫描目录") {
-                if coordinator.libraryVM.watchFolders.isEmpty {
-                    Text("暂无扫描目录，添加后启动或手动同步时会自动扫描新漫画")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(coordinator.libraryVM.watchFolders, id: \.self) { folder in
-                        HStack {
-                            Image(systemName: "folder")
-                                .foregroundStyle(.secondary)
-                            Text(folder)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                            Spacer()
-                            Button("移除", role: .destructive) {
-                                coordinator.libraryVM.removeWatchFolder(folder)
-                            }
-                        }
-                    }
-                }
-
-                HStack {
-                    Button("添加目录...") {
-                        Task { await coordinator.libraryVM.addWatchFolder() }
-                    }
-                    Button("立即同步") {
-                        Task { await coordinator.libraryVM.syncWatchFolders() }
-                    }
-                    .disabled(coordinator.libraryVM.watchFolders.isEmpty)
-                }
-            }
-        }
-        .formStyle(.grouped)
-    }
-
-    private func importLegacyPrefs() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.message = "选择从旧版 PureComic 导出的阅读偏好 JSON 文件"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            let data = try Data(contentsOf: url)
-            let count = try ReaderPrefsStore.importLegacyPrefsJSON(data)
-            migrationStatus = "已导入 \(count) 本阅读偏好"
-        } catch {
-            migrationStatus = "导入失败: \(error.localizedDescription)"
         }
     }
 }

@@ -106,6 +106,18 @@ extension ReaderRootView {
                                         .foregroundStyle(selected ? Color.accentColor : .secondary)
                                     Text(eng.displayName)
                                         .font(.callout.weight(selected ? .semibold : .regular))
+                                        .lineLimit(1)
+                                    Text(eng.sceneTag)
+                                        .font(.caption2.weight(.medium))
+                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 1.5)
+                                        .background(
+                                            selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                                            in: Capsule()
+                                        )
+                                        .lineLimit(1)
+                                        .fixedSize(horizontal: true, vertical: false)
                                     Spacer()
                                     if !eng.available {
                                         Text("未安装")

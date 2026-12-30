@@ -1,0 +1,10 @@
+{
+  "method": "library.collection.set_cover",
+  "request": {
+    "id": "col-001",
+    "entryId": "book-001"
+  },
+  "response": {
+    "ok": true
+  }
+}

@@ -84,6 +84,8 @@ public final class EnhanceViewModel {
     public var bookCaches: [BookCacheEntry] = []
     public var groupEntries: [CacheGroupId: [CacheEntry]] = [:]
     public var isLoadingCache: Bool = false
+    public var isClearingCache: Bool = false
+    public var lastCacheFeedback: String?
 
     // Diagnostics State
     public var doctorReport: DoctorReport?
@@ -612,19 +614,51 @@ public final class EnhanceViewModel {
     }
 
     public func clearCacheGroup(_ id: CacheGroupId) async {
+        isClearingCache = true
+        defer { isClearingCache = false }
         do {
             let res = try await client.clearCacheGroup(id: id)
-            bannerMessage = "已清理 \(res.removed) 项，释放 \(EnhanceFormatters.formatBytes(res.bytesFreed))"
+            let msg = "已清理 \(res.removed) 项，释放 \(EnhanceFormatters.formatBytes(res.bytesFreed))"
+            lastCacheFeedback = msg
+            bannerMessage = msg
             await refreshCache()
         } catch {
             errorMessage = error.localizedDescription
         }
     }
 
+    public func clearAllReclaimableCaches() async {
+        guard let groups = cacheOverview?.groups else { return }
+        let targets = groups.filter { !$0.busy && $0.reclaimBytes > 0 }
+        guard !targets.isEmpty else { return }
+        isClearingCache = true
+        defer { isClearingCache = false }
+
+        var totalRemoved: UInt64 = 0
+        var totalFreed: UInt64 = 0
+        for group in targets {
+            do {
+                let res = try await client.clearCacheGroup(id: group.id)
+                totalRemoved += UInt64(res.removed)
+                totalFreed += res.bytesFreed
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+        let msg = "已释放 \(totalRemoved) 项缓存，共腾出 \(EnhanceFormatters.formatBytes(totalFreed))"
+        lastCacheFeedback = msg
+        bannerMessage = msg
+        await refreshCache()
+    }
+
     public func clearCacheEntry(group: CacheGroupId, key: String) async {
+        isClearingCache = true
+        defer { isClearingCache = false }
         do {
             let res = try await client.clearCacheEntry(id: group, key: key)
-            bannerMessage = "已释放 \(EnhanceFormatters.formatBytes(res.bytesFreed))"
+            let msg = "已释放 \(EnhanceFormatters.formatBytes(res.bytesFreed))"
+            lastCacheFeedback = msg
+            bannerMessage = msg
             await refreshCache()
         } catch {
             errorMessage = error.localizedDescription
@@ -632,10 +666,14 @@ public final class EnhanceViewModel {
     }
 
     public func clearBookCache(_ entry: BookCacheEntry) async {
+        isClearingCache = true
+        defer { isClearingCache = false }
         let parts = entry.parts.map { CachePartRef(group: $0.group, key: $0.key) }
         do {
             let res = try await client.clearBookCache(parts: parts)
-            bannerMessage = "已清理「\(entry.title ?? entry.key)」，释放 \(EnhanceFormatters.formatBytes(res.bytesFreed))"
+            let msg = "已清理「\(entry.title ?? entry.key)」，释放 \(EnhanceFormatters.formatBytes(res.bytesFreed))"
+            lastCacheFeedback = msg
+            bannerMessage = msg
             await refreshCache()
         } catch {
             errorMessage = error.localizedDescription

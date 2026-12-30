@@ -196,7 +196,7 @@ pub struct EnhanceOptions {
 impl Default for EnhanceOptions {
     fn default() -> Self {
         Self {
-            engine: EngineKind::RealCuganCoreMl,
+            engine: EngineKind::ApisrCoreMl,
             preset: QualityPreset::Balanced,
             scale: ScaleFactor::X2,
             noise: 1,
@@ -213,17 +213,17 @@ impl Default for EnhanceOptions {
 pub fn parse_engine_kind(id: &str) -> AppResult<EngineKind> {
     match id.trim().to_ascii_lowercase().as_str() {
         "anime4k2x" | "anime4k" => Err(AppError::unsupported(
-            "Anime4K 属于 MVP-B；请使用 realcugan-coreml、waifu2x-coreml 或 auto",
+            "Anime4K 属于 MVP-B；请使用 apisr-coreml、mangajanai-coreml、span-coreml 或 auto",
         )),
         "waifu2x" | "waifu2x-coreml" | "coreml" => Ok(EngineKind::Waifu2xCoreMl),
         "waifu2x-vulkan" | "waifu2x-ncnn" => Ok(EngineKind::Waifu2x),
         "realesrgan-coreml" | "esrgan-coreml" | "esrgan-anime" => Ok(EngineKind::RealEsrganCoreMl),
         "animevideo-coreml" | "animevideo" | "avd" => Ok(EngineKind::AnimeVideoCoreMl),
         "span-coreml" | "span" | "modernspanimation" | "hfa2kspan" => Ok(EngineKind::SpanCoreMl),
-        "apisr-coreml" | "apisr" => Ok(EngineKind::ApisrCoreMl),
+        "apisr-coreml" | "apisr" | "auto" | "" => Ok(EngineKind::ApisrCoreMl),
         "mangajanai-coreml" | "mangajanai" | "manga-janai" => Ok(EngineKind::MangaJanaiCoreMl),
         "realcugan-vulkan" | "realcugan-ncnn" => Ok(EngineKind::RealCugan),
-        "realcugan" | "cugan" | "realcugan-coreml" | "cugan-coreml" | "auto" | "" => {
+        "realcugan" | "cugan" | "realcugan-coreml" | "cugan-coreml" => {
             Ok(EngineKind::RealCuganCoreMl)
         }
         other => Err(AppError::invalid(format!("未知引擎: {other}"))),
@@ -922,7 +922,7 @@ mod tests {
         assert_eq!(f.noise, 0);
         let b = EnhanceOptions::from_preset(QualityPreset::Balanced);
         assert_eq!(b.noise, 1);
-        assert_eq!(b.engine, EngineKind::RealCuganCoreMl);
+        assert_eq!(b.engine, EngineKind::ApisrCoreMl);
     }
 
     #[test]
@@ -935,10 +935,8 @@ mod tests {
             parse_engine_kind("waifu2x").unwrap(),
             EngineKind::Waifu2xCoreMl
         );
-        assert_eq!(
-            parse_engine_kind("auto").unwrap(),
-            EngineKind::RealCuganCoreMl
-        );
+        assert_eq!(parse_engine_kind("auto").unwrap(), EngineKind::ApisrCoreMl);
+        assert_eq!(parse_engine_kind("").unwrap(), EngineKind::ApisrCoreMl);
         assert_eq!(
             parse_engine_kind("realcugan-vulkan").unwrap(),
             EngineKind::RealCugan

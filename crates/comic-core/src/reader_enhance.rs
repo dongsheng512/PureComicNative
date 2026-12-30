@@ -271,9 +271,6 @@ pub fn cache_signature(options: Option<&EnhanceOptionsDto>) -> AppResult<String>
 
 /// Do not shrink typical scans before Waifu2x; 2× of 2560 still fits the cache.
 pub const MAX_INPUT_SIDE: u32 = 2560;
-/// 2× MangaJaNai 1600p: trained specifically for ~1600px tall manga pages;
-/// capping reader input at 1600px matches halftone dot frequency and cuts tile count 2–3×.
-pub const MANGAJANAI_INPUT_SIDE: u32 = 1600;
 /// 2× APISR RRDB reader cap: 1920px -> 3840px covers 4K/5K displays while halving tile count.
 pub const APISR_2X_INPUT_SIDE: u32 = 1920;
 /// 4× Real-ESRGAN: keep enough source pixels so balloon text stays readable.

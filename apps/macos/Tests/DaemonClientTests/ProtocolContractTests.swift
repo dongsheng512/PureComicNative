@@ -62,8 +62,8 @@ struct ProtocolContractTests {
         #expect(actualStr == expectedStr, "\(context) JSON mismatch")
     }
 
-    @Test("All 45 RPC fixtures decode and encode cleanly")
-    func all45MethodsContract() throws {
+    @Test("All 47 RPC fixtures decode and encode cleanly")
+    func all47MethodsContract() throws {
         let dir = Self.fixturesDir()
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         let methodFiles = files.filter {
@@ -140,6 +140,14 @@ struct ProtocolContractTests {
             },
             "library.collection.dissolve": { req, resp in
                 try Self.assertJsonEqual(encoder.encode(CollectionDissolveParams(id: "col-001")), req, "library.collection.dissolve.req")
+                _ = try decoder.decode(OkResult.self, from: resp)
+            },
+            "library.collection.set_cover": { req, resp in
+                try Self.assertJsonEqual(encoder.encode(CollectionSetCoverParams(id: "col-001", entryId: "book-001")), req, "library.collection.set_cover.req")
+                _ = try decoder.decode(OkResult.self, from: resp)
+            },
+            "library.collection.set_order": { req, resp in
+                try Self.assertJsonEqual(encoder.encode(CollectionSetOrderParams(id: "col-001", entryIds: ["book-002", "book-001"])), req, "library.collection.set_order.req")
                 _ = try decoder.decode(OkResult.self, from: resp)
             },
             "job.create": { req, resp in
@@ -276,7 +284,7 @@ struct ProtocolContractTests {
             let meta = try decoder.decode(MethodFixtureMeta.self, from: Data(contentsOf: url))
             return meta.method
         })
-        #expect(contracts.count == 45)
+        #expect(contracts.count == 47)
         #expect(diskMethods == Set(contracts.keys))
 
         for (method, check) in contracts {
