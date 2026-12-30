@@ -61,12 +61,12 @@ private actor FakeReaderDaemon: ReaderDaemonServing {
         if let customEngines { return customEngines }
         return [
             EngineInfo(
-                id: "realcugan-coreml",
-                label: "Real-CUGAN Core ML",
+                id: "apisr-coreml",
+                label: "APISR Core ML",
                 available: true,
                 detail: "test",
-                scales: [2],
-                models: [EngineModelInfo(id: "up2x-conservative", label: "保守")]
+                scales: [2, 4],
+                models: []
             )
         ]
     }
@@ -433,8 +433,8 @@ struct ReaderViewModelTests {
         let vm = ReaderViewModel(client: fake)
         vm.aiEnhanceOn = false
         vm.engines = [
-            EngineInfo(id: "realcugan-coreml", label: "Real-CUGAN", available: true, detail: "", scales: [2], models: [EngineModelInfo(id: "n0", label: "保守")]),
             EngineInfo(id: "apisr-coreml", label: "APISR", available: true, detail: "", scales: [2, 4], models: []),
+            EngineInfo(id: "mangajanai-coreml", label: "MangaJaNai", available: true, detail: "", scales: [2], models: []),
             EngineInfo(id: "span-coreml", label: "SPAN", available: true, detail: "", scales: [2], models: []),
         ]
 
@@ -501,10 +501,7 @@ struct ReaderViewModelTests {
         let engines = [
             EngineInfo(id: "apisr-coreml", label: "APISR", available: true, detail: "", scales: [2, 4], models: []),
             EngineInfo(id: "mangajanai-coreml", label: "MangaJaNai", available: true, detail: "", scales: [2], models: []),
-            EngineInfo(id: "realcugan-coreml", label: "Real-CUGAN", available: true, detail: "", scales: [2], models: [
-                EngineModelInfo(id: "n0", label: "保守"),
-                EngineModelInfo(id: "n2", label: "标准")
-            ]),
+            EngineInfo(id: "span-coreml", label: "SPAN", available: true, detail: "", scales: [2], models: []),
         ]
         let fake = try FakeReaderDaemon(pageCount: 4, customEngines: engines)
         let bookA = "/tmp/per-book-a-\(UUID().uuidString).cbz"
@@ -542,15 +539,15 @@ struct ReaderViewModelTests {
 
         // Applying config in Book B updates both Book B and global default, and triggers preheat when AI is on
         vm.aiEnhanceOn = true
-        vm.applyAiConfig(engineId: "realcugan-coreml", scale: 2, noise: 2, enableIfOff: false)
+        vm.applyAiConfig(engineId: "span-coreml", scale: 2, noise: 0, enableIfOff: false)
         let preheated = try await waitUntil {
-            await fake.preheatCalls.contains { $0?.engine == "realcugan-coreml" && $0?.noiseLevel == 2 }
+            await fake.preheatCalls.contains { $0?.engine == "span-coreml" && $0?.scale == 2 }
         }
         #expect(preheated)
-        #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiEngineId == "realcugan-coreml")
-        #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiNoise == 2)
-        #expect(ReaderPrefsStore.loadEngineId() == "realcugan-coreml")
-        #expect(ReaderPrefsStore.loadEnhanceNoise() == 2)
+        #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiEngineId == "span-coreml")
+        #expect(ReaderPrefsStore.loadBookPref(source: bookB).aiScale == 2)
+        #expect(ReaderPrefsStore.loadEngineId() == "span-coreml")
+        #expect(ReaderPrefsStore.loadEnhanceScale() == 2)
     }
 
     @Test("Switching from long book to shorter book with per-book AI pref skips stale reload")
@@ -568,7 +565,7 @@ struct ReaderViewModelTests {
         )
 
         let vm = ReaderViewModel(client: fake)
-        vm.selectedEngineId = "realcugan-coreml"
+        vm.selectedEngineId = "span-coreml"
         vm.enhanceScale = 2
         await vm.open(entry: nil, sourcePath: longBook, title: "Long", jobId: nil)
         vm.goToPage(8)

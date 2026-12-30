@@ -16,16 +16,12 @@ VERSION="${VERSION:-0.5.0}"
 ARCH="$(uname -m)"
 TP="$ROOT/third_party"
 
-echo "==> [1/6] Verifying Golden 4 Core ML models in $TP..."
-for model_dir in apisr-coreml mangajanai-coreml span-coreml realcugan-coreml; do
+echo "==> [1/6] Verifying Golden 3 Core ML models in $TP..."
+for model_dir in apisr-coreml mangajanai-coreml span-coreml; do
   if [[ ! -d "$TP/$model_dir" ]] || ! find "$TP/$model_dir" -mindepth 1 -maxdepth 1 \( -name '*.mlmodelc' -o -name '*.mlpackage' \) | grep -q .; then
     echo "缺少 Core ML 模型: $TP/$model_dir" >&2
-    if [[ "$model_dir" == "realcugan-coreml" ]]; then
-      echo "请先运行 ./scripts/fetch-realcugan-coreml.sh" >&2
-    else
-      target="${model_dir%-coreml}"
-      echo "请先运行 ./scripts/fetch-nextgen-coreml.sh $target" >&2
-    fi
+    target="${model_dir%-coreml}"
+    echo "请先运行 ./scripts/fetch-nextgen-coreml.sh $target" >&2
     exit 1
   fi
 done
@@ -67,8 +63,8 @@ if [[ -f "$TP/NOTICE" ]]; then
   cp "$TP/NOTICE" "$RES_TP/NOTICE"
 fi
 
-# Pack only .mlmodelc (fallback to .mlpackage if uncompiled) for Golden 4 models
-for model_dir in apisr-coreml mangajanai-coreml span-coreml realcugan-coreml; do
+# Pack only .mlmodelc (fallback to .mlpackage if uncompiled) for Golden 3 models
+for model_dir in apisr-coreml mangajanai-coreml span-coreml; do
   src_dir="$TP/$model_dir"
   copied=()
   while IFS= read -r -d '' entry; do

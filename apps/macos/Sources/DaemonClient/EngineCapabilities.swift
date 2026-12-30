@@ -46,23 +46,21 @@ public enum EngineCatalog {
         "apisr-coreml",
         "mangajanai-coreml",
         "span-coreml",
-        "realcugan-coreml",
     ]
 
     public static func normalizeEngineId(_ raw: String?) -> String {
         guard let raw else { return "apisr-coreml" }
         switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "", "auto", "apisr-coreml", "apisr",
-             "realesrgan", "realesrgan-coreml", "esrgan-coreml", "esrgan-anime":
+             "realesrgan", "realesrgan-coreml", "esrgan-coreml", "esrgan-anime",
+             "realcugan", "realcugan-coreml", "realcugan_coreml",
+             "waifu2x", "waifu2x-coreml", "waifu2x_coreml", "coreml":
             return "apisr-coreml"
         case "mangajanai-coreml", "mangajanai", "manga-janai":
             return "mangajanai-coreml"
         case "span-coreml", "span", "modernspanimation", "hfa2kspan",
              "animevideo", "animevideo-coreml", "avd":
             return "span-coreml"
-        case "realcugan", "realcugan-coreml", "realcugan_coreml",
-             "waifu2x", "waifu2x-coreml", "waifu2x_coreml", "coreml":
-            return "realcugan-coreml"
         default:
             return goldenOrder.contains(raw) ? raw : "apisr-coreml"
         }
@@ -121,19 +119,6 @@ public enum EngineCatalog {
                 scales: scales,
                 noiseOptions: []
             )
-        case "realcugan-coreml":
-            let scales = info?.scales.isEmpty == false ? info!.scales : [2]
-            let noiseOptions = parseNoiseOptions(from: info?.models ?? [])
-            return EngineProfile(
-                id: "realcugan-coreml",
-                displayName: "Real-CUGAN",
-                subtitle: "2× 4档可调去噪 · 重度脏图/压纹修复",
-                recommended: false,
-                available: info?.available ?? true,
-                detail: info?.detail ?? "",
-                scales: scales,
-                noiseOptions: noiseOptions
-            )
         default:
             let scales = info?.scales.isEmpty == false ? info!.scales : [2, 4]
             return EngineProfile(
@@ -147,28 +132,5 @@ public enum EngineCatalog {
                 noiseOptions: []
             )
         }
-    }
-
-    private static func parseNoiseOptions(from models: [EngineModelInfo]) -> [NoiseOption] {
-        let defaultOptions = [
-            NoiseOption(level: 0, shortLabel: "保守", fullLabel: "保守（护网点）"),
-            NoiseOption(level: 1, shortLabel: "轻度", fullLabel: "轻度去噪"),
-            NoiseOption(level: 2, shortLabel: "标准", fullLabel: "标准去噪"),
-            NoiseOption(level: 3, shortLabel: "强力", fullLabel: "强力去噪"),
-        ]
-        guard !models.isEmpty else { return defaultOptions }
-        let parsed = models.compactMap { m -> NoiseOption? in
-            let digits = m.id.trimmingCharacters(in: CharacterSet.decimalDigits.inverted)
-            guard let level = Int8(digits) else { return nil }
-            let short: String
-            switch level {
-            case 0: short = "保守"
-            case 1: short = "轻度"
-            case 2: short = "标准"
-            default: short = "强力"
-            }
-            return NoiseOption(level: level, shortLabel: short, fullLabel: m.label)
-        }
-        return parsed.isEmpty ? defaultOptions : parsed
     }
 }
