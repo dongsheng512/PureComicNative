@@ -89,61 +89,67 @@ extension ReaderRootView {
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 3) {
-                        ForEach(vm.engineProfiles) { eng in
-                            let selected = draftEngineId == eng.id
-                            Button {
-                                if eng.available {
-                                    draftEngineId = eng.id
-                                    draftScale = Int(eng.clampedScale(UInt8(clamping: draftScale)))
-                                    if let clamped = eng.clampedNoise(Int8(draftNoise)) {
-                                        draftNoise = Int(clamped)
-                                    }
+                let engineListRows = VStack(alignment: .leading, spacing: 3) {
+                    ForEach(vm.engineProfiles) { eng in
+                        let selected = draftEngineId == eng.id
+                        Button {
+                            if eng.available {
+                                draftEngineId = eng.id
+                                draftScale = Int(eng.clampedScale(UInt8(clamping: draftScale)))
+                                if let clamped = eng.clampedNoise(Int8(draftNoise)) {
+                                    draftNoise = Int(clamped)
                                 }
-                            } label: {
-                                HStack(spacing: 8) {
-                                    Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                                        .font(.system(size: 13))
-                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                                    Text(eng.displayName)
-                                        .font(.callout.weight(selected ? .semibold : .regular))
-                                        .lineLimit(1)
-                                    Text(eng.sceneTag)
-                                        .font(.caption2.weight(.medium))
-                                        .foregroundStyle(selected ? Color.accentColor : .secondary)
-                                        .padding(.horizontal, 6)
-                                        .padding(.vertical, 1.5)
-                                        .background(
-                                            selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
-                                            in: Capsule()
-                                        )
-                                        .lineLimit(1)
-                                        .fixedSize(horizontal: true, vertical: false)
-                                    Spacer()
-                                    if !eng.available {
-                                        Text("未安装")
-                                            .font(.caption2)
-                                            .foregroundStyle(.red)
-                                    }
-                                    Text(eng.scalesLabel)
-                                        .font(.caption2.monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 4)
-                                .background(selected ? Color.accentColor.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                                .contentShape(Rectangle())
-                                .hoverHighlight(cornerRadius: 6)
                             }
-                            .buttonStyle(.plain)
-                            .help(eng.available ? eng.subtitle : (eng.detail.isEmpty ? "未安装" : eng.detail))
-                            .opacity(eng.available ? 1 : 0.45)
-                            .disabled(!eng.available)
+                        } label: {
+                            HStack(spacing: 8) {
+                                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
+                                    .font(.system(size: 13))
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                Text(eng.displayName)
+                                    .font(.callout.weight(selected ? .semibold : .regular))
+                                    .lineLimit(1)
+                                Text(eng.sceneTag)
+                                    .font(.caption2.weight(.medium))
+                                    .foregroundStyle(selected ? Color.accentColor : .secondary)
+                                    .padding(.horizontal, 6)
+                                    .padding(.vertical, 1.5)
+                                    .background(
+                                        selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(0.06),
+                                        in: Capsule()
+                                    )
+                                    .lineLimit(1)
+                                    .fixedSize(horizontal: true, vertical: false)
+                                Spacer()
+                                if !eng.available {
+                                    Text("未安装")
+                                        .font(.caption2)
+                                        .foregroundStyle(.red)
+                                }
+                                Text(eng.scalesLabel)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(selected ? Color.accentColor.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                            .contentShape(Rectangle())
+                            .hoverHighlight(cornerRadius: 6)
                         }
+                        .buttonStyle(.plain)
+                        .help(eng.available ? eng.subtitle : (eng.detail.isEmpty ? "未安装" : eng.detail))
+                        .opacity(eng.available ? 1 : 0.45)
+                        .disabled(!eng.available)
                     }
                 }
-                .frame(maxHeight: 210)
+
+                if vm.engineProfiles.count > 6 {
+                    ScrollView {
+                        engineListRows
+                    }
+                    .frame(height: 180)
+                } else {
+                    engineListRows
+                }
             }
 
             if draftProfile.id == "mangajanai-coreml" {
@@ -294,6 +300,7 @@ extension ReaderRootView {
         }
         .padding(16)
         .frame(width: 320)
+        .fixedSize(horizontal: false, vertical: true)
     }
 
     private struct AiContentRecommendation {
