@@ -31,7 +31,11 @@ jobs:
 
       - name: Fetch Core ML models (when absent)
         run: |
-          pip3 install torch spandrel coremltools safetensors
+          if ! command -v uv >/dev/null 2>&1; then
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.local/bin:$PATH"
+          fi
           ./scripts/fetch-nextgen-coreml.sh all
 
       - name: Build PureComic.app and DMG

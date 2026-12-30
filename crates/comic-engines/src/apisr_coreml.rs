@@ -92,32 +92,34 @@ fn infer_rgb_2x_with_hybrid(
         return Err(EngineError::Cancelled);
     }
     if hybrid_bw {
-        let mj_path = paths::resolve_mangajanai_coreml_model();
         let is_manga_gray = ctx.src_gray
             || crate::jpeg_encode::is_monochrome_or_tinted_manga(
                 rgb.as_raw(),
                 rgb.width(),
                 rgb.height(),
             );
-        if should_route_bw_to_mangajanai(2, hybrid_bw, is_manga_gray, mj_path.is_some()) {
-            let path = mj_path.expect("checked is_some");
-            info!(
-                model = %path.display(),
-                w = rgb.width(),
-                h = rgb.height(),
-                "apisr-coreml hybrid B&W routing to MangaJaNai 2x"
-            );
-            tensor_coreml::load(SLOT_MANGAJANAI, &path, "MangaJaNai")?;
-            let mut out = tensor_coreml::enhance_rgb(
-                SLOT_MANGAJANAI,
-                2,
-                "MangaJaNai",
-                rgb,
-                ctx.blend,
-                cancel,
-            )?;
-            crate::mangajanai_coreml::apply_bw_ink_paper_levels(&mut out);
-            return Ok(out);
+        if is_manga_gray {
+            let mj_path = paths::resolve_mangajanai_coreml_model();
+            if should_route_bw_to_mangajanai(2, hybrid_bw, is_manga_gray, mj_path.is_some()) {
+                let path = mj_path.expect("checked is_some");
+                info!(
+                    model = %path.display(),
+                    w = rgb.width(),
+                    h = rgb.height(),
+                    "apisr-coreml hybrid B&W routing to MangaJaNai 2x"
+                );
+                tensor_coreml::load(SLOT_MANGAJANAI, &path, "MangaJaNai")?;
+                let mut out = tensor_coreml::enhance_rgb(
+                    SLOT_MANGAJANAI,
+                    2,
+                    "MangaJaNai",
+                    rgb,
+                    ctx.blend,
+                    cancel,
+                )?;
+                crate::mangajanai_coreml::apply_bw_ink_paper_levels(&mut out);
+                return Ok(out);
+            }
         }
     }
     infer_rgb_2x(rgb, ctx, cancel)
