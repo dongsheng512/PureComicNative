@@ -1,5 +1,6 @@
 import AppKit
 import Foundation
+import ImageIO
 import UniformTypeIdentifiers
 
 public enum PageExporter {
@@ -40,9 +41,16 @@ public enum PageExporter {
     public static func exportCurrentPage(from vm: ReaderViewModel) {
         let idx = vm.pageIndex
         let preferEnhanced = vm.aiEnhanceOn && !vm.showOriginalComparison
-        guard let payload = resolvePayload(from: vm, pageIndex: idx, preferEnhanced: preferEnhanced) else {
+        guard var payload = resolvePayload(from: vm, pageIndex: idx, preferEnhanced: preferEnhanced) else {
             vm.showEdgeToast("当前页面尚未加载，无法导出")
             return
+        }
+
+        if vm.autoCropMargins,
+           let cropRect = vm.cropRects[idx],
+           !MarginCropAnalyzer.isFullRect(cropRect),
+           let croppedImage = applyCrop(to: payload, rect: cropRect) {
+            payload = .image(croppedImage)
         }
 
         let ext: String
@@ -123,6 +131,25 @@ public enum PageExporter {
             }
         }
         return nil
+    }
+
+    private static func applyCrop(to payload: ExportPayload, rect: CGRect) -> NSImage? {
+        let sourceCG: CGImage?
+        switch payload {
+        case .file(let url):
+            if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+                sourceCG = CGImageSourceCreateImageAtIndex(source, 0, nil)
+            } else {
+                sourceCG = nil
+            }
+        case .image(let image):
+            sourceCG = image.cgImage(forProposedRect: nil, context: nil, hints: nil)
+        }
+        guard let cg = sourceCG,
+              let cropped = MarginCropAnalyzer.cropping(cg, toNormalizedRect: rect) else {
+            return nil
+        }
+        return NSImage(cgImage: cropped, size: NSSize(width: cropped.width, height: cropped.height))
     }
 
     private static func writePayload(_ payload: ExportPayload, to destination: URL) throws {

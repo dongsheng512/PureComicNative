@@ -533,6 +533,41 @@ struct MainWorkspaceView: View {
                 .padding(.horizontal, 8)
                 .padding(.bottom, 4)
 
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(spacing: 6) {
+                        Text("封面大小")
+                            .font(.caption2.weight(.semibold))
+                            .foregroundStyle(.secondary)
+                        Spacer()
+                        if abs(vm.gridCardWidth - LibraryPrefsStore.defaultGridCardWidth) > 0.5 {
+                            Button {
+                                vm.gridCardWidth = LibraryPrefsStore.defaultGridCardWidth
+                            } label: {
+                                Image(systemName: "arrow.counterclockwise")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(.secondary)
+                            }
+                            .buttonStyle(.plain)
+                            .help("重置为默认大小 (\(Int(LibraryPrefsStore.defaultGridCardWidth)) pt)")
+                        }
+                        Text("\(Int(vm.gridCardWidth.rounded())) pt")
+                            .font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+
+                    Slider(
+                        value: Binding(
+                            get: { Double(vm.gridCardWidth) },
+                            set: { vm.gridCardWidth = CGFloat($0) }
+                        ),
+                        in: Double(LibraryPrefsStore.minGridCardWidth)...Double(LibraryPrefsStore.maxGridCardWidth),
+                        step: 8
+                    )
+                    .controlSize(.small)
+                }
+                .padding(.horizontal, 10)
+                .padding(.bottom, 4)
+
                 Divider()
 
                 Text("排序方式")

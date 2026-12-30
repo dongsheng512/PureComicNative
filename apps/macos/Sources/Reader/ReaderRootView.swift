@@ -99,6 +99,7 @@ public struct ReaderRootView: View {
     @State var draftEngineId: String = "apisr-coreml"
     @State var draftScale: Int = 2
     @State var draftNoise: Int = 0
+    @State var draftHybridBwRouting: Bool = false
     @State var confirmingClearCache = false
     @State var clearConfirmTask: Task<Void, Never>?
     @State var hideTimerTask: Task<Void, Never>?
@@ -118,6 +119,7 @@ public struct ReaderRootView: View {
             } else {
                 ReaderCanvasView(
                     images: vm.canvasDisplayImages,
+                    cropRects: vm.canvasCropRects,
                     direction: vm.direction,
                     bgColor: vm.bgPreset.nsColor,
                     displayStyle: vm.displayStyle,

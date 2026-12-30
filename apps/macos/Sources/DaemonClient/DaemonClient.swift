@@ -286,6 +286,8 @@ public actor DaemonClient {
              "reader.enhance_cache_stats",
              "reader.lookup_enhance_pages",
              "library.touch",
+             "library.set_meta",
+             "library.add_read_time",
              "library.remove_entry",
              "system.validate_external_open_path":
             return 15

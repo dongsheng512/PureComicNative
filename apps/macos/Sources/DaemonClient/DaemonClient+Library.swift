@@ -52,6 +52,22 @@ extension DaemonClient {
         _ = try await call(method: "library.touch", params: TouchLibraryParams(path: path, page: page), as: OkResult.self)
     }
 
+    public func setLibraryEntryMeta(id: String, starred: Bool? = nil, tags: [String]? = nil) async throws {
+        _ = try await call(
+            method: "library.set_meta",
+            params: SetEntryMetaParams(id: id, starred: starred, tags: tags),
+            as: OkResult.self
+        )
+    }
+
+    public func addLibraryReadTime(path: String, seconds: UInt64) async throws {
+        _ = try await call(
+            method: "library.add_read_time",
+            params: AddReadTimeParams(path: path, seconds: seconds),
+            as: OkResult.self
+        )
+    }
+
     public func createLibraryCollection(title: String, entryIds: [String]) async throws -> LibraryCollection {
         try await call(
             method: "library.collection.create",

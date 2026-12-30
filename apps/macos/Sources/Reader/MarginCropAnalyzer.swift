@@ -9,6 +9,34 @@ import Foundation
 public enum MarginCropAnalyzer {
     public static let fullRect = CGRect(x: 0, y: 0, width: 1, height: 1)
 
+    /// Returns true if `rect` covers the entire normalized `[0, 1]` frame (or is invalid).
+    public static func isFullRect(_ rect: CGRect) -> Bool {
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite,
+              rect.size.width > 0, rect.size.height > 0 else {
+            return true
+        }
+        let eps: CGFloat = 0.0001
+        return rect.origin.x <= eps
+            && rect.origin.y <= eps
+            && rect.size.width >= 1.0 - eps
+            && rect.size.height >= 1.0 - eps
+    }
+
+    /// Clamps a normalized top-left-origin crop rect safely inside `[0, 1] x [0, 1]`.
+    public static func clampedNormalizedRect(_ rect: CGRect) -> CGRect {
+        guard rect.origin.x.isFinite, rect.origin.y.isFinite,
+              rect.size.width.isFinite, rect.size.height.isFinite else {
+            return fullRect
+        }
+        let x = max(0, min(1, rect.origin.x))
+        let y = max(0, min(1, rect.origin.y))
+        let w = max(0, min(1 - x, rect.size.width))
+        let h = max(0, min(1 - y, rect.size.height))
+        guard w > 0.01, h > 0.01 else { return fullRect }
+        return CGRect(x: x, y: y, width: w, height: h)
+    }
+
     /// Minimum retained width and height fraction (60%) to guard against over-cropping.
     private static let minRetainedFraction: CGFloat = 0.60
     /// Minimum detected margin fraction per side (1.5%) required before cropping that side.

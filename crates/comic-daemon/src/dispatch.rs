@@ -43,6 +43,23 @@ struct TouchLibraryParams {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+struct SetEntryMetaParams {
+    id: String,
+    #[serde(default)]
+    starred: Option<bool>,
+    #[serde(default)]
+    tags: Option<Vec<String>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AddReadTimeParams {
+    path: String,
+    seconds: u64,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct CreateCollectionParams {
     title: String,
     entry_ids: Vec<String>,
@@ -223,6 +240,8 @@ pub const ALL_RPC_METHODS: &[&str] = &[
     "library.preview_scan",
     "library.import_paths",
     "library.touch",
+    "library.set_meta",
+    "library.add_read_time",
     "library.collection.create",
     "library.collection.add_entries",
     "library.collection.remove_entry",
@@ -284,6 +303,8 @@ pub fn validate_request_params(method: &str, params: Value) -> Result<(), RpcErr
         "library.preview_scan" => parse_params::<PreviewScanParams>(params).map(|_| ()),
         "library.import_paths" => parse_params::<ImportPathsParams>(params).map(|_| ()),
         "library.touch" => parse_params::<TouchLibraryParams>(params).map(|_| ()),
+        "library.set_meta" => parse_params::<SetEntryMetaParams>(params).map(|_| ()),
+        "library.add_read_time" => parse_params::<AddReadTimeParams>(params).map(|_| ()),
         "library.collection.create" => parse_params::<CreateCollectionParams>(params).map(|_| ()),
         "library.collection.add_entries" => {
             parse_params::<CollectionAddEntriesParams>(params).map(|_| ())
@@ -382,6 +403,24 @@ pub async fn dispatch(
             tokio::task::spawn_blocking(move || scheduler.touch_library(&p.path, p.page))
                 .await
                 .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
+            Ok(json!({ "ok": true }))
+        }
+        "library.set_meta" => {
+            let p: SetEntryMetaParams = parse_params(params)?;
+            tokio::task::spawn_blocking(move || {
+                scheduler.set_library_entry_meta(&p.id, p.starred, p.tags)
+            })
+            .await
+            .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
+            Ok(json!({ "ok": true }))
+        }
+        "library.add_read_time" => {
+            let p: AddReadTimeParams = parse_params(params)?;
+            tokio::task::spawn_blocking(move || {
+                scheduler.add_library_read_time(&p.path, p.seconds)
+            })
+            .await
+            .map_err(|e| RpcError::from(AppError::internal(e.to_string())))??;
             Ok(json!({ "ok": true }))
         }
         "library.collection.create" => {

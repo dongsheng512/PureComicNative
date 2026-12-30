@@ -10,13 +10,15 @@ public struct LibraryShelfView: View {
     @State private var isDropTargeted = false
     @State private var showBatchRemoveConfirm = false
 
-    private let gridColumns = [
-        GridItem(
-            .adaptive(minimum: AppDesign.gridMinCardWidth, maximum: AppDesign.gridMaxCardWidth),
-            spacing: AppDesign.cardSpacing,
-            alignment: .top
-        )
-    ]
+    private var gridColumns: [GridItem] {
+        [
+            GridItem(
+                .adaptive(minimum: vm.gridCardWidth, maximum: vm.gridCardWidth),
+                spacing: AppDesign.cardSpacing,
+                alignment: .top
+            )
+        ]
+    }
 
     public init(vm: LibraryViewModel, topBarInset: CGFloat = 0) {
         self.vm = vm

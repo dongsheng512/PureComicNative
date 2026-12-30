@@ -1,0 +1,10 @@
+{
+  "method": "library.add_read_time",
+  "request": {
+    "path": "/tmp/sample.cbz",
+    "seconds": 120
+  },
+  "response": {
+    "ok": true
+  }
+}

@@ -237,7 +237,8 @@ public enum ReaderNavigation {
         choice: ReadingModeChoice,
         currentIndex: Int,
         total: Int,
-        coverOffset: Bool = false
+        coverOffset: Bool = false,
+        widePages: Set<Int> = []
     ) -> (view: ReaderViewMode, spread: SpreadMode?, index: Int) {
         switch choice {
         case .webtoon:
@@ -245,7 +246,7 @@ public enum ReaderNavigation {
         case .single:
             return (.page, .single, alignIndex(currentIndex, spread: .single, total: total, coverOffset: coverOffset))
         case .double:
-            return (.page, .double, alignIndex(currentIndex, spread: .double, total: total, coverOffset: coverOffset))
+            return (.page, .double, alignIndex(currentIndex, spread: .double, total: total, coverOffset: coverOffset, widePages: widePages))
         }
     }
 

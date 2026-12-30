@@ -177,4 +177,25 @@ impl Scheduler {
             .map_err(|_| AppError::internal("书库锁失败"))?;
         lib.touch(PathBuf::from(path).as_path(), page)
     }
+
+    pub fn set_library_entry_meta(
+        &self,
+        id: &str,
+        starred: Option<bool>,
+        tags: Option<Vec<String>>,
+    ) -> AppResult<()> {
+        let mut lib = self
+            .library
+            .lock()
+            .map_err(|_| AppError::internal("书库锁失败"))?;
+        lib.set_entry_meta(id, starred, tags)
+    }
+
+    pub fn add_library_read_time(&self, path: &str, seconds: u64) -> AppResult<()> {
+        let mut lib = self
+            .library
+            .lock()
+            .map_err(|_| AppError::internal("书库锁失败"))?;
+        lib.add_read_time(path, seconds)
+    }
 }

@@ -30,7 +30,9 @@ extension ReaderRootView {
         let engineDirty = draftEngineId != vm.selectedEngineId
         let scaleDirty = draftProfile.scales.count > 1 && clampedDraftScale != clampedCurrentScale
         let noiseDirty = draftProfile.supportsNoise && draftNoise != vm.enhanceNoise
-        let isDirty = engineDirty || scaleDirty || noiseDirty
+        let showHybridToggle = (draftProfile.id == "apisr-coreml" && clampedDraftScale == 2)
+        let hybridDirty = showHybridToggle && (draftHybridBwRouting != vm.hybridBwRouting)
+        let isDirty = engineDirty || scaleDirty || noiseDirty || hybridDirty
         let activeSummary = vm.selectedProfile.scales.count > 1
             ? "\(vm.selectedProfile.displayName) \(vm.enhanceScale)×"
             : vm.selectedProfile.displayName
@@ -198,12 +200,18 @@ extension ReaderRootView {
                 }
             }
 
+            if showHybridToggle {
+                Toggle("黑白页自动护网点 (MangaJaNai)", isOn: $draftHybridBwRouting)
+                    .font(.caption)
+            }
+
             if isDirty {
                 HStack(spacing: 8) {
                     Button("放弃") {
                         draftEngineId = vm.selectedEngineId
                         draftScale = Int(vm.selectedProfile.clampedScale(UInt8(clamping: vm.enhanceScale)))
                         draftNoise = vm.enhanceNoise
+                        draftHybridBwRouting = vm.hybridBwRouting
                     }
                     .controlSize(.small)
                     Spacer()
@@ -212,6 +220,7 @@ extension ReaderRootView {
                             engineId: draftEngineId,
                             scale: clampedDraftScale,
                             noise: draftNoise,
+                            hybridBwRouting: showHybridToggle ? draftHybridBwRouting : nil,
                             enableIfOff: true
                         )
                         showAiPopover = false

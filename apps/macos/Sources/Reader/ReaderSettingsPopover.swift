@@ -47,6 +47,26 @@ extension ReaderRootView {
                 Toggle("自动裁白边", isOn: $vm.autoCropMargins)
             }
 
+            Divider()
+
+            ColorFilterSectionView(vm: vm)
+
+            VStack(alignment: .leading, spacing: 6) {
+                Text("按键方案")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Picker("按键方案", selection: $vm.keyPreset) {
+                    ForEach(ReaderKeyPreset.allCases) { preset in
+                        Text(preset.label).tag(preset)
+                    }
+                }
+                .labelsHidden()
+                .pickerStyle(.segmented)
+                Text(vm.keyPreset.summary)
+                    .font(.caption2.monospaced())
+                    .foregroundStyle(.secondary)
+            }
+
             if vm.viewMode == .page {
                 VStack(alignment: .leading, spacing: 6) {
                     Text("显示方案")
@@ -155,4 +175,97 @@ extension ReaderRootView {
         .frame(width: 300)
     }
 
+}
+
+private struct ColorFilterSectionView: View {
+    @Bindable var vm: ReaderViewModel
+    @State private var isExpanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $isExpanded) {
+            VStack(alignment: .leading, spacing: 8) {
+                sliderRow(
+                    title: "去黄漂白",
+                    value: Binding(
+                        get: { Double(vm.colorFilter.deyellow) },
+                        set: { vm.colorFilter.deyellow = Float($0) }
+                    ),
+                    range: 0...1,
+                    step: 0.05,
+                    formatted: "\(Int(round(vm.colorFilter.deyellow * 100)))%"
+                )
+                sliderRow(
+                    title: "对比度",
+                    value: Binding(
+                        get: { Double(vm.colorFilter.contrast) },
+                        set: { vm.colorFilter.contrast = Float($0) }
+                    ),
+                    range: 0.8...1.4,
+                    step: 0.02,
+                    formatted: String(format: "%.2f", vm.colorFilter.contrast)
+                )
+                sliderRow(
+                    title: "伽马",
+                    value: Binding(
+                        get: { Double(vm.colorFilter.gamma) },
+                        set: { vm.colorFilter.gamma = Float($0) }
+                    ),
+                    range: 0.7...1.4,
+                    step: 0.02,
+                    formatted: String(format: "%.2f", vm.colorFilter.gamma)
+                )
+                sliderRow(
+                    title: "夜间暖色",
+                    value: Binding(
+                        get: { Double(vm.colorFilter.warmNight) },
+                        set: { vm.colorFilter.warmNight = Float($0) }
+                    ),
+                    range: 0...1,
+                    step: 0.05,
+                    formatted: "\(Int(round(vm.colorFilter.warmNight * 100)))%"
+                )
+                HStack {
+                    Spacer()
+                    Button("重置") {
+                        vm.colorFilter = .identity
+                    }
+                    .controlSize(.small)
+                    .disabled(vm.colorFilter.isIdentity)
+                }
+            }
+            .padding(.top, 6)
+        } label: {
+            HStack(spacing: 6) {
+                Text("画质调色")
+                    .font(.caption.weight(.medium))
+                if !vm.colorFilter.isIdentity {
+                    Circle()
+                        .fill(Color.accentColor)
+                        .frame(width: 6, height: 6)
+                }
+            }
+        }
+    }
+
+    private func sliderRow(
+        title: String,
+        value: Binding<Double>,
+        range: ClosedRange<Double>,
+        step: Double,
+        formatted: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
+                Spacer()
+                Text(formatted)
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            Slider(value: value, in: range, step: step)
+                .controlSize(.mini)
+        }
+    }
 }

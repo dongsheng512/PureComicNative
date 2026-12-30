@@ -172,12 +172,27 @@ extension ReaderViewModel {
             }
             if sizesChanged {
                 pixelSizes = updatedSizes
+                if autoDetectWideSpread && viewMode == .page && spread == .double && totalPages > 0 {
+                    let aligned = ReaderNavigation.alignIndex(
+                        pageIndex,
+                        spread: spread,
+                        total: totalPages,
+                        coverOffset: coverOffset,
+                        widePages: activeWidePages
+                    )
+                    if aligned != pageIndex {
+                        pageIndex = aligned
+                    }
+                }
             }
         }
-        let vis = visibleImages
-        if !vis.isEmpty {
-            lastValidPageImages = vis
+        if autoCropMargins {
+            scheduleCropDetection(for: indexes)
         }
+        if !colorFilter.isIdentity {
+            scheduleColorFilter(for: visibleIndexes)
+        }
+        updateLastValidSnapshot()
         if viewMode == .webtoon {
             evictWebtoonDistantImages(margin: 2)
         } else {
@@ -237,10 +252,10 @@ extension ReaderViewModel {
                 }
             }
             if updated {
-                let vis = self.visibleImages
-                if !vis.isEmpty {
-                    self.lastValidPageImages = vis
+                if !self.colorFilter.isIdentity {
+                    self.scheduleColorFilter(for: self.visibleIndexes)
                 }
+                self.updateLastValidSnapshot()
                 if self.isEnhancing && self.isShowingInstantPreviewForVisible {
                     self.enhanceMessage = "实时超清预览 · AI 精修中..."
                 }
@@ -305,10 +320,13 @@ extension ReaderViewModel {
                 }
             }
         }
-        let vis = visibleImages
-        if !vis.isEmpty {
-            lastValidPageImages = vis
+        if autoCropMargins {
+            scheduleCropDetection(for: indexes)
         }
+        if !colorFilter.isIdentity {
+            scheduleColorFilter(for: visibleIndexes)
+        }
+        updateLastValidSnapshot()
         if viewMode == .webtoon {
             evictWebtoonDistantImages(margin: 2)
         } else {
@@ -327,6 +345,8 @@ extension ReaderViewModel {
         originalImages = originalImages.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
         enhancedImages = enhancedImages.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
         instantPreviewImages = instantPreviewImages.filter { visSet.contains($0.key) }
+        filteredImages = filteredImages.filter { visSet.contains($0.key) }
+        filteredImageSourceIds = filteredImageSourceIds.filter { visSet.contains($0.key) }
         decodedOriginalMaxPx = decodedOriginalMaxPx.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
         decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { abs($0.key - center) <= radius || visSet.contains($0.key) }
 
@@ -357,6 +377,8 @@ extension ReaderViewModel {
         originalImages = originalImages.filter { keep.contains($0.key) }
         enhancedImages = enhancedImages.filter { keep.contains($0.key) }
         instantPreviewImages = instantPreviewImages.filter { visSet.contains($0.key) }
+        filteredImages = filteredImages.filter { keep.contains($0.key) }
+        filteredImageSourceIds = filteredImageSourceIds.filter { keep.contains($0.key) }
         decodedOriginalMaxPx = decodedOriginalMaxPx.filter { keep.contains($0.key) }
         decodedEnhancedMaxPx = decodedEnhancedMaxPx.filter { keep.contains($0.key) }
 
@@ -485,7 +507,8 @@ extension ReaderViewModel {
             viewMode: viewMode,
             spread: spread,
             totalPages: total,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: activeWidePages
         )
         let neighborDecode = decodeTargets.filter { idx in
             originalImages[idx] == nil && !(aiEnhanceOn && !showOriginalComparison && enhancedImages[idx] != nil)

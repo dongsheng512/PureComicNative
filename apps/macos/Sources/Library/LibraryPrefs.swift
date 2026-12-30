@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 public enum LibrarySort: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -57,6 +58,16 @@ public enum LibraryPrefsStore {
     private static let filterKey = "comic.library.filter"
     private static let viewKey = "comic.library.view"
     private static let watchFoldersKey = "comic.library.watchFolders"
+    private static let gridCardWidthKey = "comic.library.gridCardWidth"
+
+    public static let minGridCardWidth: CGFloat = 120
+    public static let maxGridCardWidth: CGFloat = 240
+    public static let defaultGridCardWidth: CGFloat = 168
+
+    public static func clampGridCardWidth(_ width: CGFloat) -> CGFloat {
+        guard width.isFinite else { return defaultGridCardWidth }
+        return min(maxGridCardWidth, max(minGridCardWidth, width))
+    }
 
     public static func loadSort() -> LibrarySort {
         guard let raw = UserDefaults.standard.string(forKey: sortKey),
@@ -94,5 +105,16 @@ public enum LibraryPrefsStore {
 
     public static func saveWatchFolders(_ folders: [String]) {
         UserDefaults.standard.set(folders, forKey: watchFoldersKey)
+    }
+
+    public static func loadGridCardWidth(defaults: UserDefaults = .standard) -> CGFloat {
+        guard defaults.object(forKey: gridCardWidthKey) != nil else {
+            return defaultGridCardWidth
+        }
+        return clampGridCardWidth(CGFloat(defaults.double(forKey: gridCardWidthKey)))
+    }
+
+    public static func saveGridCardWidth(_ width: CGFloat, defaults: UserDefaults = .standard) {
+        defaults.set(Double(clampGridCardWidth(width)), forKey: gridCardWidthKey)
     }
 }

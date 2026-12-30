@@ -90,6 +90,72 @@ pub struct LibraryEntry {
     pub output_path: Option<String>,
     #[serde(default)]
     pub missing: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub offline_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub starred: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub read_seconds: u64,
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
+}
+
+pub fn detect_offline_reason(path: &Path) -> Option<String> {
+    if path.exists() {
+        return None;
+    }
+    let rel = path.strip_prefix("/Volumes").ok()?;
+    let mut components = rel.components();
+    let vol = match components.next()? {
+        std::path::Component::Normal(name) => name,
+        _ => return None,
+    };
+    // Require at least one component under `/Volumes/<VolName>/`.
+    components.next()?;
+    let mount_point = Path::new("/Volumes").join(vol);
+    if !mount_point.exists() {
+        Some("volume_unmounted".to_string())
+    } else {
+        None
+    }
+}
+
+fn missing_and_offline_reason(path: &Path) -> (bool, Option<String>) {
+    let missing = !path.exists();
+    let offline_reason = if missing {
+        detect_offline_reason(path)
+    } else {
+        None
+    };
+    (missing, offline_reason)
+}
+
+fn normalize_tags(raw_tags: Vec<String>) -> Vec<String> {
+    let mut seen = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for tag in raw_tags {
+        let trimmed = tag.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let capped: String = trimmed.chars().take(32).collect();
+        let capped = capped.trim();
+        if capped.is_empty() {
+            continue;
+        }
+        let key = capped.to_lowercase();
+        if seen.insert(key) {
+            out.push(capped.to_string());
+            if out.len() >= 20 {
+                break;
+            }
+        }
+    }
+    out
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -161,6 +227,7 @@ pub struct LibraryRefreshPatch {
     pub id: String,
     pub expected_path: String,
     pub missing: bool,
+    pub offline_reason: Option<String>,
     pub job_id: Option<String>,
     pub enhance_state: String,
     pub output_path: Option<String>,
@@ -183,9 +250,10 @@ pub fn compute_library_refresh(
         let mut e = orig.clone();
         let mut changed = false;
 
-        let missing = !Path::new(&e.path).exists();
-        if e.missing != missing {
+        let (missing, offline_reason) = missing_and_offline_reason(Path::new(&e.path));
+        if e.missing != missing || e.offline_reason != offline_reason {
             e.missing = missing;
+            e.offline_reason = offline_reason;
             changed = true;
         }
 
@@ -268,6 +336,7 @@ pub fn compute_library_refresh(
                 id: e.id,
                 expected_path: e.path,
                 missing: e.missing,
+                offline_reason: e.offline_reason,
                 job_id: e.job_id,
                 enhance_state: e.enhance_state,
                 output_path: e.output_path,
@@ -393,7 +462,9 @@ impl LibraryStore {
 
     pub fn list(&mut self) -> Vec<LibraryEntry> {
         for e in &mut self.entries {
-            e.missing = !PathBuf::from(&e.path).exists();
+            let (missing, offline_reason) = missing_and_offline_reason(Path::new(&e.path));
+            e.missing = missing;
+            e.offline_reason = offline_reason;
         }
         let mut out = self.entries.clone();
         out.sort_by(|a, b| {
@@ -448,6 +519,7 @@ impl LibraryStore {
                 .find(|e| e.id == patch.id && e.path == patch.expected_path)
             {
                 entry.missing = patch.missing;
+                entry.offline_reason = patch.offline_reason;
                 entry.job_id = patch.job_id;
                 entry.enhance_state = patch.enhance_state;
                 entry.output_path = patch.output_path;
@@ -466,7 +538,9 @@ impl LibraryStore {
     pub fn refresh_covers(&mut self, cfg: &AppConfig) {
         let mut dirty = false;
         for e in &mut self.entries {
-            e.missing = !PathBuf::from(&e.path).exists();
+            let (missing, offline_reason) = missing_and_offline_reason(Path::new(&e.path));
+            e.missing = missing;
+            e.offline_reason = offline_reason;
             if e.missing {
                 continue;
             }
@@ -533,7 +607,9 @@ impl LibraryStore {
                     .iter_mut()
                     .find(|e| e.id == id || paths_eq(&e.path, p))
                 {
-                    existing.missing = !p.exists();
+                    let (missing, offline_reason) = missing_and_offline_reason(p);
+                    existing.missing = missing;
+                    existing.offline_reason = offline_reason;
                     existing.path = path;
                     existing.kind = kind;
                     existing.page_count = page_count;
@@ -547,7 +623,7 @@ impl LibraryStore {
                     }
                     existing.clone()
                 } else {
-                    let missing = !p.exists();
+                    let (missing, offline_reason) = missing_and_offline_reason(p);
                     let title = title_from_source(p);
                     let mut entry = LibraryEntry {
                         id,
@@ -565,6 +641,10 @@ impl LibraryStore {
                         enhance_state: "none".into(),
                         output_path: None,
                         missing,
+                        offline_reason,
+                        starred: false,
+                        tags: Vec::new(),
+                        read_seconds: 0,
                     };
                     if let Some(c) = cover {
                         set_cover_path(&mut entry, c);
@@ -574,6 +654,7 @@ impl LibraryStore {
                 }
             }
             UpsertOutcome::New(entry) => {
+                let entry = *entry;
                 let p = PathBuf::from(&entry.path);
                 if let Some(existing) = self
                     .entries
@@ -581,6 +662,7 @@ impl LibraryStore {
                     .find(|e| e.id == entry.id || paths_eq(&e.path, &p))
                 {
                     existing.missing = entry.missing;
+                    existing.offline_reason = entry.offline_reason;
                     existing.path = entry.path;
                     existing.kind = entry.kind;
                     existing.page_count = entry.page_count;
@@ -797,6 +879,42 @@ impl LibraryStore {
         Ok(())
     }
 
+    pub fn set_entry_meta(
+        &mut self,
+        id: &str,
+        starred: Option<bool>,
+        tags: Option<Vec<String>>,
+    ) -> AppResult<()> {
+        let Some(entry) = self.entries.iter_mut().find(|e| e.id == id) else {
+            return Err(AppError::not_found("书库中没有这条记录"));
+        };
+        if let Some(s) = starred {
+            entry.starred = s;
+        }
+        if let Some(raw_tags) = tags {
+            entry.tags = normalize_tags(raw_tags);
+        }
+        self.save()?;
+        Ok(())
+    }
+
+    pub fn add_read_time(&mut self, path: &str, seconds: u64) -> AppResult<()> {
+        if seconds == 0 {
+            return Ok(());
+        }
+        let clamped = seconds.min(86_400);
+        let target = canonicalize_or_abs(Path::new(path));
+        if let Some(e) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.path == path || paths_eq(&e.path, &target))
+        {
+            e.read_seconds = e.read_seconds.saturating_add(clamped);
+            self.save()?;
+        }
+        Ok(())
+    }
+
     pub fn attach_job(
         &mut self,
         path: &Path,
@@ -990,7 +1108,9 @@ impl LibraryStore {
                         .iter_mut()
                         .find(|e| e.id == id || paths_eq(&e.path, p))
                     {
-                        e.missing = !p.exists();
+                        let (missing, offline_reason) = missing_and_offline_reason(p);
+                        e.missing = missing;
+                        e.offline_reason = offline_reason;
                         e.path = new_path;
                         e.kind = new_kind;
                         e.page_count = new_page_count;
@@ -1009,7 +1129,7 @@ impl LibraryStore {
                         }
                         dirty = true;
                     } else {
-                        let missing = !p.exists();
+                        let (missing, offline_reason) = missing_and_offline_reason(p);
                         let mut entry = LibraryEntry {
                             id: id.clone(),
                             path: new_path,
@@ -1026,6 +1146,10 @@ impl LibraryStore {
                             enhance_state: "none".into(),
                             output_path: None,
                             missing,
+                            offline_reason,
+                            starred: false,
+                            tags: Vec::new(),
+                            read_seconds: 0,
                         };
                         if let Some(cover) = new_cover {
                             set_cover_path(&mut entry, cover);
@@ -1041,6 +1165,7 @@ impl LibraryStore {
                     }
                 }
                 ImportPrepOutcome::New(entry) => {
+                    let entry = *entry;
                     if !seen_new_ids.insert(entry.id.clone()) {
                         existed += 1;
                         continue;
@@ -1052,6 +1177,7 @@ impl LibraryStore {
                         .find(|e| e.id == entry.id || paths_eq(&e.path, &p))
                     {
                         e.missing = entry.missing;
+                        e.offline_reason = entry.offline_reason;
                         e.path = entry.path;
                         e.kind = entry.kind;
                         e.page_count = entry.page_count;
@@ -1093,7 +1219,7 @@ pub(crate) enum UpsertOutcome {
         cover: Option<PathBuf>,
         clear_cover: bool,
     },
-    New(LibraryEntry),
+    New(Box<LibraryEntry>),
 }
 
 pub(crate) fn prepare_upsert_meta(raw: &Path) -> AppResult<(PathBuf, String)> {
@@ -1160,6 +1286,7 @@ pub(crate) fn compute_upsert_outcome(
         Err(e) => return Err(e),
     };
 
+    let (missing, offline_reason) = missing_and_offline_reason(path);
     let mut entry = LibraryEntry {
         id,
         path: path.display().to_string(),
@@ -1175,7 +1302,11 @@ pub(crate) fn compute_upsert_outcome(
         job_id: None,
         enhance_state: "none".into(),
         output_path: None,
-        missing: !path.exists(),
+        missing,
+        offline_reason,
+        starred: false,
+        tags: Vec::new(),
+        read_seconds: 0,
     };
     match ensure_cover(&entry, cover_dir, cfg) {
         Ok(cover) => set_cover_path(&mut entry, cover),
@@ -1187,7 +1318,7 @@ pub(crate) fn compute_upsert_outcome(
             );
         }
     }
-    Ok(UpsertOutcome::New(entry))
+    Ok(UpsertOutcome::New(Box::new(entry)))
 }
 
 pub(crate) struct ScanCandidates {
@@ -1251,7 +1382,7 @@ pub(crate) enum ImportPrepOutcome {
         prior_pages: u32,
         title: String,
     },
-    New(LibraryEntry),
+    New(Box<LibraryEntry>),
 }
 
 pub(crate) fn prepare_import_metas(paths: &[PathBuf]) -> AppResult<Vec<Option<ImportMeta>>> {
@@ -1365,6 +1496,7 @@ pub(crate) fn compute_import_outcomes(
                     };
                 }
             };
+            let (missing, offline_reason) = missing_and_offline_reason(&task.abs);
             let mut entry = LibraryEntry {
                 id: task.id,
                 path: task.abs.display().to_string(),
@@ -1380,12 +1512,16 @@ pub(crate) fn compute_import_outcomes(
                 job_id: None,
                 enhance_state: "none".into(),
                 output_path: None,
-                missing: !task.abs.exists(),
+                missing,
+                offline_reason,
+                starred: false,
+                tags: Vec::new(),
+                read_seconds: 0,
             };
             if let Ok(cover) = ensure_cover(&entry, cover_dir, cfg) {
                 set_cover_path(&mut entry, cover);
             }
-            ImportPrepOutcome::New(entry)
+            ImportPrepOutcome::New(Box::new(entry))
         })
         .collect()
 }
@@ -2325,5 +2461,115 @@ mod tests {
         assert!(!should_skip_cover_retry(&path_str));
 
         clear_cover_failure(&path_str);
+    }
+
+    #[test]
+    fn detect_offline_reason_distinguishes_unmounted_volumes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let existing = tmp.path().join("present.cbz");
+        std::fs::write(&existing, b"x").unwrap();
+        assert_eq!(detect_offline_reason(&existing), None);
+
+        let missing_local = tmp.path().join("missing.cbz");
+        assert_eq!(detect_offline_reason(&missing_local), None);
+
+        let unmounted = Path::new("/Volumes/__purecomic_nonexistent_volume__/Comics/book.cbz");
+        assert_eq!(
+            detect_offline_reason(unmounted).as_deref(),
+            Some("volume_unmounted")
+        );
+
+        let mount_root_only = Path::new("/Volumes/__purecomic_nonexistent_volume__");
+        assert_eq!(detect_offline_reason(mount_root_only), None);
+    }
+
+    #[test]
+    fn set_entry_meta_normalizes_tags_and_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        let folder = tmp.path().join("meta_book");
+        std::fs::create_dir_all(&folder).unwrap();
+        write_tiny_png(&folder.join("001.png"));
+
+        let mut store = LibraryStore::open(&cfg).unwrap();
+        let entry = store.upsert_path(&folder, &cfg).unwrap();
+        assert!(!entry.starred);
+        assert!(entry.tags.is_empty());
+
+        let mut raw_tags = vec![
+            "  Sci-Fi  ".to_string(),
+            "".to_string(),
+            "   ".to_string(),
+            "sci-fi".to_string(),
+            "x".repeat(40),
+        ];
+        for i in 0..25 {
+            raw_tags.push(format!("tag-{i}"));
+        }
+
+        store
+            .set_entry_meta(&entry.id, Some(true), Some(raw_tags))
+            .unwrap();
+
+        let reloaded = LibraryStore::open(&cfg).unwrap();
+        let got = reloaded
+            .entries()
+            .iter()
+            .find(|e| e.id == entry.id)
+            .unwrap();
+        assert!(got.starred);
+        assert_eq!(got.tags.len(), 20);
+        assert_eq!(got.tags[0], "Sci-Fi");
+        assert_eq!(got.tags[1].chars().count(), 32);
+        assert_eq!(got.tags[2], "tag-0");
+
+        // Updating only starred preserves existing tags.
+        store.set_entry_meta(&entry.id, Some(false), None).unwrap();
+        let after = LibraryStore::open(&cfg).unwrap();
+        let got2 = after.entries().iter().find(|e| e.id == entry.id).unwrap();
+        assert!(!got2.starred);
+        assert_eq!(got2.tags.len(), 20);
+
+        // Missing entry returns error.
+        assert!(store
+            .set_entry_meta("no-such-id", Some(true), None)
+            .is_err());
+    }
+
+    #[test]
+    fn add_read_time_ignores_zero_clamps_and_persists() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg = cfg_tmp(tmp.path());
+        let folder = tmp.path().join("time_book");
+        std::fs::create_dir_all(&folder).unwrap();
+        write_tiny_png(&folder.join("001.png"));
+
+        let mut store = LibraryStore::open(&cfg).unwrap();
+        let entry = store.upsert_path(&folder, &cfg).unwrap();
+        assert_eq!(entry.read_seconds, 0);
+
+        store.add_read_time(&entry.path, 0).unwrap();
+        store.add_read_time(&entry.path, 120).unwrap();
+        // Single add clamped to 86_400s.
+        store.add_read_time(&entry.path, 200_000).unwrap();
+
+        let reloaded = LibraryStore::open(&cfg).unwrap();
+        let got = reloaded
+            .entries()
+            .iter()
+            .find(|e| e.id == entry.id)
+            .unwrap();
+        assert_eq!(got.read_seconds, 86_520);
+
+        // Canonical/raw path match still works.
+        store.add_read_time(folder.to_str().unwrap(), 30).unwrap();
+        let after = LibraryStore::open(&cfg).unwrap();
+        let got2 = after.entries().iter().find(|e| e.id == entry.id).unwrap();
+        assert_eq!(got2.read_seconds, 86_550);
+
+        // Saturating add does not overflow.
+        store.entries[0].read_seconds = u64::MAX - 10;
+        store.add_read_time(&entry.path, 50).unwrap();
+        assert_eq!(store.entries[0].read_seconds, u64::MAX);
     }
 }

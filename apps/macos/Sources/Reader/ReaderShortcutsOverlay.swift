@@ -8,6 +8,23 @@ extension ReaderRootView {
         action()
     }
 
+    private func performPresetAction(_ action: ReaderKeyPreset.KeyAction) {
+        switch action {
+        case .visualLeft: vm.stepVisual(left: true)
+        case .visualRight: vm.stepVisual(left: false)
+        case .stepForward: vm.step(1)
+        case .stepBackward: vm.step(-1)
+        }
+    }
+
+    private func runPresetKey(_ key: String) {
+        runBareShortcut {
+            if let action = vm.keyPreset.action(for: key) {
+                performPresetAction(action)
+            }
+        }
+    }
+
     var keyboardShortcutsLayer: some View {
         Group {
             Button("") { runBareShortcut { vm.stepVisual(left: true) } }
@@ -36,12 +53,34 @@ extension ReaderRootView {
                 .keyboardShortcut("f", modifiers: [])
             Button("") {
                 runBareShortcut {
-                    withAnimation(.easeInOut(duration: 0.2)) {
-                        vm.toggleChrome()
+                    if let action = vm.keyPreset.action(for: "h") {
+                        performPresetAction(action)
+                    } else {
+                        withAnimation(.easeInOut(duration: 0.2)) {
+                            vm.toggleChrome()
+                        }
                     }
                 }
             }
             .keyboardShortcut("h", modifiers: [])
+            Button("") { runPresetKey("a") }
+                .keyboardShortcut("a", modifiers: [])
+            Button("") { runPresetKey("d") }
+                .keyboardShortcut("d", modifiers: [])
+            Button("") { runPresetKey("w") }
+                .keyboardShortcut("w", modifiers: [])
+            Button("") { runPresetKey("s") }
+                .keyboardShortcut("s", modifiers: [])
+            Button("") { runPresetKey("l") }
+                .keyboardShortcut("l", modifiers: [])
+            Button("") { runPresetKey("k") }
+                .keyboardShortcut("k", modifiers: [])
+            Button("") { runPresetKey("j") }
+                .keyboardShortcut("j", modifiers: [])
+            Button("") { runPresetKey("z") }
+                .keyboardShortcut("z", modifiers: [])
+            Button("") { runPresetKey("x") }
+                .keyboardShortcut("x", modifiers: [])
             Button("") {
                 vm.toggleAiQuick()
             }
@@ -101,18 +140,19 @@ extension ReaderRootView {
     }
 
     var shortcutsOverlay: some View {
+        let hideHint = vm.keyPreset == .vim ? "F / 点画面中央" : "F / H / 点画面中央"
         let rows: [(String, String)] = [
-            ("← / → / Space / 滚轮", "上一页 / 下一页"),
+            (vm.keyPreset.turnKeysHint, "上一页 / 下一页"),
             ("Shift+Space / Backspace", "上一页"),
             ("Home / End", "首页 / 末页"),
             ("1 / 2 / 3", "单页 / 双页 / 竖读"),
-            ("G", "打开/关闭缩略图与书签"),
+            ("G", "打开/关闭缩略图、书签与目录"),
             ("⌘D", "添加/移除当前页书签"),
             ("⌘E", "导出当前页"),
             ("⌘⇧A", "一键开启/关闭 AI 增强"),
             ("C（按住）", "临时对比原图"),
             ("⌘+ / ⌘- / 捏合 / 双击", "缩放 / 复位 (⌘0)"),
-            ("F / H / 点画面中央", "全屏 / 隐藏顶栏"),
+            (hideHint, "全屏 / 隐藏顶栏"),
             ("?", "打开/关闭快捷键说明"),
             ("Esc", "关闭浮层 / 复位缩放 / 返回")
         ]

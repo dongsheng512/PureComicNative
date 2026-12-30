@@ -114,6 +114,16 @@ public final class LibraryViewModel {
     public var viewMode: LibraryViewMode {
         didSet { LibraryPrefsStore.saveViewMode(viewMode) }
     }
+    public var gridCardWidth: CGFloat {
+        didSet {
+            let clamped = LibraryPrefsStore.clampGridCardWidth(gridCardWidth)
+            if clamped != gridCardWidth {
+                gridCardWidth = clamped
+                return
+            }
+            LibraryPrefsStore.saveGridCardWidth(clamped)
+        }
+    }
 
     public var openedCollectionId: String?
     public var isSelectionMode: Bool = false
@@ -156,6 +166,7 @@ public final class LibraryViewModel {
         self.filter = LibraryPrefsStore.loadFilter()
         self.sort = LibraryPrefsStore.loadSort()
         self.viewMode = LibraryPrefsStore.loadViewMode()
+        self.gridCardWidth = LibraryPrefsStore.loadGridCardWidth()
         self.watchFolders = LibraryPrefsStore.loadWatchFolders()
     }
 

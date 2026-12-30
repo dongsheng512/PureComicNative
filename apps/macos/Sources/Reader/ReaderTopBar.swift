@@ -207,6 +207,7 @@ extension ReaderRootView {
                                     draftEngineId = vm.selectedEngineId
                                     draftScale = Int(vm.selectedProfile.clampedScale(UInt8(clamping: vm.enhanceScale)))
                                     draftNoise = vm.enhanceNoise
+                                    draftHybridBwRouting = vm.hybridBwRouting
                                     confirmingClearCache = false
                                     showAiPopover.toggle()
                                 } label: {

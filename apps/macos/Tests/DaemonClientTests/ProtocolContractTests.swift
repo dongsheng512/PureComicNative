@@ -62,8 +62,8 @@ struct ProtocolContractTests {
         #expect(actualStr == expectedStr, "\(context) JSON mismatch")
     }
 
-    @Test("All 47 RPC fixtures decode and encode cleanly")
-    func all47MethodsContract() throws {
+    @Test("All 49 RPC fixtures decode and encode cleanly")
+    func all49MethodsContract() throws {
         let dir = Self.fixturesDir()
         let files = try FileManager.default.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil)
         let methodFiles = files.filter {
@@ -116,6 +116,22 @@ struct ProtocolContractTests {
             },
             "library.touch": { req, resp in
                 try Self.assertJsonEqual(encoder.encode(TouchLibraryParams(path: "/tmp/sample.cbz", page: 3)), req, "library.touch.req")
+                _ = try decoder.decode(OkResult.self, from: resp)
+            },
+            "library.set_meta": { req, resp in
+                try Self.assertJsonEqual(
+                    encoder.encode(SetEntryMetaParams(id: "book-001", starred: true, tags: ["favorites", "sci-fi"])),
+                    req,
+                    "library.set_meta.req"
+                )
+                _ = try decoder.decode(OkResult.self, from: resp)
+            },
+            "library.add_read_time": { req, resp in
+                try Self.assertJsonEqual(
+                    encoder.encode(AddReadTimeParams(path: "/tmp/sample.cbz", seconds: 120)),
+                    req,
+                    "library.add_read_time.req"
+                )
                 _ = try decoder.decode(OkResult.self, from: resp)
             },
             "library.collection.create": { req, resp in
@@ -284,7 +300,7 @@ struct ProtocolContractTests {
             let meta = try decoder.decode(MethodFixtureMeta.self, from: Data(contentsOf: url))
             return meta.method
         })
-        #expect(contracts.count == 47)
+        #expect(contracts.count == 49)
         #expect(diskMethods == Set(contracts.keys))
 
         for (method, check) in contracts {

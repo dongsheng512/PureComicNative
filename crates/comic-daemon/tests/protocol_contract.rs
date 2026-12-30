@@ -51,7 +51,7 @@ fn assert_same_object_keys(actual: &Value, expected: &Value, context: &str) {
 }
 
 #[test]
-fn all_47_methods_have_valid_request_fixtures() {
+fn all_49_methods_have_valid_request_fixtures() {
     let dir = fixtures_dir();
     let mut fixture_methods = BTreeSet::new();
     let mut fixtures = BTreeMap::new();
@@ -79,7 +79,7 @@ fn all_47_methods_have_valid_request_fixtures() {
 
     let expected_methods: BTreeSet<String> =
         ALL_RPC_METHODS.iter().map(|s| (*s).to_string()).collect();
-    assert_eq!(expected_methods.len(), 47);
+    assert_eq!(expected_methods.len(), 49);
     assert_eq!(
         fixture_methods, expected_methods,
         "fixture set must exactly match ALL_RPC_METHODS"

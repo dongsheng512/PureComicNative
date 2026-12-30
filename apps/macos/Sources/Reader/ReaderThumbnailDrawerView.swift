@@ -9,6 +9,7 @@ struct ReaderThumbnailDrawerView: View {
     private enum DrawerTab: Hashable {
         case thumbnails
         case bookmarks
+        case toc
     }
 
     @State private var selectedTab: DrawerTab = .thumbnails
@@ -19,12 +20,28 @@ struct ReaderThumbnailDrawerView: View {
         GridItem(.flexible(), spacing: 10)
     ]
 
+    private var headerTitle: String {
+        switch selectedTab {
+        case .thumbnails: return "页面缩略图"
+        case .bookmarks: return "书签"
+        case .toc: return "目录"
+        }
+    }
+
+    private var headerCount: String {
+        switch selectedTab {
+        case .thumbnails: return "\(vm.totalPages) 页"
+        case .bookmarks: return "\(vm.bookmarks.count) 个"
+        case .toc: return "\(vm.tocItems.count) 章"
+        }
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(selectedTab == .thumbnails ? "页面缩略图" : "书签")
+                Text(headerTitle)
                     .font(.headline)
-                Text(selectedTab == .thumbnails ? "\(vm.totalPages) 页" : "\(vm.bookmarks.count) 个")
+                Text(headerCount)
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(vm.bgPreset.onDark ? Color.white.opacity(0.70) : .secondary)
                 Spacer()
@@ -43,6 +60,7 @@ struct ReaderThumbnailDrawerView: View {
             Picker("抽屉分页", selection: $selectedTab) {
                 Text("缩略图").tag(DrawerTab.thumbnails)
                 Text(vm.bookmarks.isEmpty ? "书签" : "书签 (\(vm.bookmarks.count))").tag(DrawerTab.bookmarks)
+                Text(vm.tocItems.isEmpty ? "目录" : "目录 (\(vm.tocItems.count))").tag(DrawerTab.toc)
             }
             .labelsHidden()
             .pickerStyle(.segmented)
@@ -66,10 +84,13 @@ struct ReaderThumbnailDrawerView: View {
 
             Divider()
 
-            if selectedTab == .thumbnails {
+            switch selectedTab {
+            case .thumbnails:
                 thumbnailsContent
-            } else {
+            case .bookmarks:
                 bookmarksContent
+            case .toc:
+                tocContent
             }
         }
         .frame(width: 316)
@@ -255,6 +276,82 @@ struct ReaderThumbnailDrawerView: View {
                         }
                     }
                     .padding(12)
+                }
+            }
+        }
+    }
+
+    private var tocContent: some View {
+        let items = vm.tocItems
+        let activeId = ReaderTocBuilder.activeItemId(in: items, currentPage: vm.pageIndex)
+        return Group {
+            if items.isEmpty {
+                VStack(spacing: 10) {
+                    Spacer()
+                    Image(systemName: "list.bullet.indent")
+                        .font(.system(size: 28, weight: .light))
+                        .foregroundStyle(vm.bgPreset.onDark ? Color.white.opacity(0.45) : .secondary)
+                    Text("暂无目录")
+                        .font(.callout.weight(.medium))
+                    Text("PDF 大纲或包含多章节子文件夹的漫画会自动生成目录")
+                        .font(.caption)
+                        .foregroundStyle(vm.bgPreset.onDark ? Color.white.opacity(0.65) : .secondary)
+                        .multilineTextAlignment(.center)
+                    Spacer()
+                }
+                .padding(24)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(items) { item in
+                                let isActive = item.id == activeId
+                                Button {
+                                    onSelectPage(item.pageIndex)
+                                } label: {
+                                    HStack(spacing: 8) {
+                                        if item.level > 0 {
+                                            Color.clear
+                                                .frame(width: CGFloat(min(item.level, 4)) * 12, height: 1)
+                                        }
+                                        Text(item.title)
+                                            .font(.callout.weight(isActive ? .semibold : .regular))
+                                            .lineLimit(2)
+                                            .multilineTextAlignment(.leading)
+                                        Spacer(minLength: 6)
+                                        Text("P.\(item.pageIndex + 1)")
+                                            .font(.caption2.monospacedDigit())
+                                            .foregroundStyle(
+                                                isActive
+                                                    ? Color.accentColor
+                                                    : (vm.bgPreset.onDark ? Color.white.opacity(0.60) : .secondary)
+                                            )
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 8)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .background(
+                                        isActive ? Color.accentColor.opacity(0.16) : Color.primary.opacity(0.03),
+                                        in: RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                    )
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 8, style: .continuous)
+                                            .strokeBorder(isActive ? Color.accentColor.opacity(0.55) : Color.clear, lineWidth: 1)
+                                    )
+                                    .contentShape(Rectangle())
+                                }
+                                .buttonStyle(.plain)
+                                .id(item.id)
+                            }
+                        }
+                        .padding(12)
+                    }
+                    .onAppear {
+                        if let activeId {
+                            proxy.scrollTo(activeId, anchor: .center)
+                        }
+                    }
                 }
             }
         }

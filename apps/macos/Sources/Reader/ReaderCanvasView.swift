@@ -61,10 +61,50 @@ public enum ReaderCanvasMath {
         )
         return clampedPanOffset(raw, contentSize: zoomedSize, viewportSize: viewportSize)
     }
+
+    public static func pinchZoomPan(
+        cursorPoint: CGPoint,
+        viewportSize: CGSize,
+        currentPan: CGPoint,
+        oldZoom: CGFloat,
+        newZoom: CGFloat,
+        baseContentSize: CGSize
+    ) -> CGPoint {
+        guard oldZoom > 0.0001 else { return .zero }
+        if newZoom <= 1.01 { return .zero }
+        let cursorFromCenter = CGPoint(
+            x: cursorPoint.x - viewportSize.width / 2,
+            y: cursorPoint.y - viewportSize.height / 2
+        )
+        let ratio = newZoom / oldZoom
+        let raw = CGPoint(
+            x: cursorFromCenter.x - (cursorFromCenter.x - currentPan.x) * ratio,
+            y: cursorFromCenter.y - (cursorFromCenter.y - currentPan.y) * ratio
+        )
+        let zoomedSize = CGSize(
+            width: baseContentSize.width * newZoom,
+            height: baseContentSize.height * newZoom
+        )
+        return clampedPanOffset(raw, contentSize: zoomedSize, viewportSize: viewportSize)
+    }
+
+    /// Convert a normalized top-left-origin crop rect into `CALayer.contentsRect` coordinates.
+    public static func layerContentsRect(
+        fromTopLeftCrop rect: CGRect,
+        contentsAreFlipped: Bool
+    ) -> CGRect {
+        let clamped = MarginCropAnalyzer.clampedNormalizedRect(rect)
+        if MarginCropAnalyzer.isFullRect(clamped) {
+            return MarginCropAnalyzer.fullRect
+        }
+        let y = contentsAreFlipped ? clamped.origin.y : (1.0 - clamped.origin.y - clamped.size.height)
+        return CGRect(x: clamped.origin.x, y: y, width: clamped.size.width, height: clamped.size.height)
+    }
 }
 
 public struct ReaderCanvasView: NSViewRepresentable {
     public let images: [NSImage]
+    public let cropRects: [CGRect]
     public let direction: ReadDirection
     public let bgColor: NSColor
     public let displayStyle: ReaderDisplayStyle
@@ -80,6 +120,7 @@ public struct ReaderCanvasView: NSViewRepresentable {
 
     public init(
         images: [NSImage],
+        cropRects: [CGRect] = [],
         direction: ReadDirection,
         bgColor: NSColor,
         displayStyle: ReaderDisplayStyle = .native,
@@ -94,6 +135,7 @@ public struct ReaderCanvasView: NSViewRepresentable {
         onWindowAvailable: @escaping (_ window: NSWindow?) -> Void
     ) {
         self.images = images
+        self.cropRects = cropRects
         self.direction = direction
         self.bgColor = bgColor
         self.displayStyle = displayStyle
@@ -133,6 +175,7 @@ public struct ReaderCanvasView: NSViewRepresentable {
         }
         let needsLayout = view.needsLayoutUpdate(
             imageIds: nextImageIds,
+            cropRects: cropRects,
             direction: direction,
             bgColor: bgColor,
             displayStyle: displayStyle,
@@ -141,6 +184,7 @@ public struct ReaderCanvasView: NSViewRepresentable {
             zoomScale: zoomScale
         )
         view.images = images
+        view.cropRects = cropRects
         view.direction = direction
         view.bgColor = bgColor
         view.displayStyle = displayStyle
@@ -168,6 +212,7 @@ public struct ReaderCanvasView: NSViewRepresentable {
 @MainActor
 public final class ReaderCanvasNSView: NSView {
     public var images: [NSImage] = []
+    public var cropRects: [CGRect] = []
     public var direction: ReadDirection = .ltr
     public var bgColor: NSColor = .black
     public var displayStyle: ReaderDisplayStyle = .native
@@ -197,11 +242,13 @@ public final class ReaderCanvasNSView: NSView {
     private var lastBaseSpreadSize: CGSize = .zero
     private var lastDrawnSpreadSize: CGSize = .zero
     private var lastSyncedImageIds: [ObjectIdentifier] = []
+    private var lastSyncedCropRects: [CGRect] = []
 
     internal var currentPanOffsetForTesting: CGPoint { panOffset }
 
     internal func needsLayoutUpdate(
         imageIds: [ObjectIdentifier],
+        cropRects: [CGRect],
         direction: ReadDirection,
         bgColor: NSColor,
         displayStyle: ReaderDisplayStyle,
@@ -210,6 +257,7 @@ public final class ReaderCanvasNSView: NSView {
         zoomScale: CGFloat
     ) -> Bool {
         if lastSyncedImageIds != imageIds { return true }
+        if lastSyncedCropRects != cropRects { return true }
         if self.direction != direction { return true }
         if self.displayStyle != displayStyle { return true }
         if self.isDarkCanvas != isDarkCanvas { return true }
@@ -334,13 +382,16 @@ public final class ReaderCanvasNSView: NSView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         images.removeAll()
+        cropRects.removeAll()
         lastSyncedImageIds.removeAll()
+        lastSyncedCropRects.removeAll()
         shadowLayer.shadowPath = nil
         shadowLayer.isHidden = true
         spreadClipLayer.isHidden = true
         for i in 0..<pageLayers.count {
             pageLayers[i].isHidden = true
             pageLayers[i].contents = nil
+            pageLayers[i].contentsRect = MarginCropAnalyzer.fullRect
             lastAssignedCGImageIds[i] = nil
         }
     }
@@ -359,6 +410,7 @@ public final class ReaderCanvasNSView: NSView {
             }
             return ObjectIdentifier(img)
         }
+        lastSyncedCropRects = cropRects
 
         guard !images.isEmpty, bounds.width > 0, bounds.height > 0 else {
             shadowLayer.isHidden = true
@@ -366,16 +418,21 @@ public final class ReaderCanvasNSView: NSView {
             for i in 0..<pageLayers.count {
                 pageLayers[i].isHidden = true
                 pageLayers[i].contents = nil
+                pageLayers[i].contentsRect = MarginCropAnalyzer.fullRect
                 lastAssignedCGImageIds[i] = nil
             }
             return
         }
 
-        let ordered: [NSImage]
-        if images.count >= 2 && direction == .rtl {
-            ordered = [images[1], images[0]]
+        let rawPairs: [(image: NSImage, crop: CGRect)] = Array(images.prefix(2)).enumerated().map { idx, img in
+            let rawRect = idx < cropRects.count ? cropRects[idx] : MarginCropAnalyzer.fullRect
+            return (img, MarginCropAnalyzer.clampedNormalizedRect(rawRect))
+        }
+        let orderedPairs: [(image: NSImage, crop: CGRect)]
+        if rawPairs.count >= 2 && direction == .rtl {
+            orderedPairs = [rawPairs[1], rawPairs[0]]
         } else {
-            ordered = Array(images.prefix(2))
+            orderedPairs = rawPairs
         }
 
         let inset: CGFloat
@@ -391,11 +448,11 @@ public final class ReaderCanvasNSView: NSView {
         let availableW = max(1, bounds.width - inset * 2)
         let availableH = max(1, bounds.height - inset * 2)
 
-        // Equal-height normalization so double spreads meet seamlessly at zero gap.
+        // Equal-height normalization using cropped aspect ratios so double spreads meet seamlessly at zero gap.
         let refH: CGFloat = 1000
-        let normalizedWidths = ordered.map { img -> CGFloat in
-            let w = max(1, img.size.width)
-            let h = max(1, img.size.height)
+        let normalizedWidths = orderedPairs.map { pair -> CGFloat in
+            let w = max(1, pair.image.size.width * pair.crop.size.width)
+            let h = max(1, pair.image.size.height * pair.crop.size.height)
             return (w / h) * refH
         }
         let totalNormW = normalizedWidths.reduce(0, +)
@@ -460,9 +517,10 @@ public final class ReaderCanvasNSView: NSView {
         var cursorX: CGFloat = 0
         for idx in 0..<pageLayers.count {
             let pLayer = pageLayers[idx]
-            if idx < ordered.count {
-                let img = ordered[idx]
-                let pageWidth = (idx == ordered.count - 1)
+            if idx < orderedPairs.count {
+                let img = orderedPairs[idx].image
+                let crop = orderedPairs[idx].crop
+                let pageWidth = (idx == orderedPairs.count - 1)
                     ? (spreadRect.width - cursorX)
                     : (normalizedWidths[idx] * fitScale)
                 let rawLocalRect = NSRect(
@@ -481,6 +539,10 @@ public final class ReaderCanvasNSView: NSView {
                 pLayer.isHidden = false
                 pLayer.frame = localFrame
                 pLayer.contentsScale = scale
+                pLayer.contentsRect = ReaderCanvasMath.layerContentsRect(
+                    fromTopLeftCrop: crop,
+                    contentsAreFlipped: pLayer.contentsAreFlipped()
+                )
                 if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
                     let objId = ObjectIdentifier(cg)
                     if lastAssignedCGImageIds[idx] != objId {
@@ -495,11 +557,12 @@ public final class ReaderCanvasNSView: NSView {
             } else {
                 pLayer.isHidden = true
                 pLayer.contents = nil
+                pLayer.contentsRect = MarginCropAnalyzer.fullRect
                 lastAssignedCGImageIds[idx] = nil
             }
         }
 
-        if displayStyle == .book && ordered.count == 2 {
+        if displayStyle == .book && orderedPairs.count == 2 {
             let seamX = normalizedWidths[0] * fitScale
             let creaseW = min(22, spreadRect.height * 0.028)
             spineGradientLayer.isHidden = false
@@ -553,7 +616,24 @@ public final class ReaderCanvasNSView: NSView {
     }
 
     public override func magnify(with event: NSEvent) {
-        let next = min(3.0, max(1.0, zoomScale * (1.0 + event.magnification)))
+        let oldZoom = zoomScale
+        let next = min(3.0, max(1.0, oldZoom * (1.0 + event.magnification)))
+        guard abs(next - oldZoom) > 0.0005 else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        if lastBaseSpreadSize.width > 0 && lastBaseSpreadSize.height > 0 {
+            let nextPan = ReaderCanvasMath.pinchZoomPan(
+                cursorPoint: pt,
+                viewportSize: bounds.size,
+                currentPan: panOffset,
+                oldZoom: oldZoom,
+                newZoom: next,
+                baseContentSize: lastBaseSpreadSize
+            )
+            panOffset = next <= 1.01 ? .zero : nextPan
+        }
+        zoomScale = next
+        layoutCanvasLayers()
+        window?.invalidateCursorRects(for: self)
         onZoomChange?(next)
     }
 

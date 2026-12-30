@@ -74,6 +74,10 @@ public struct LibraryEntry: Codable, Sendable, Identifiable, Equatable, Hashable
     public let enhanceState: String
     public let outputPath: String?
     public let missing: Bool
+    public let offlineReason: String?
+    public let starred: Bool
+    public let tags: [String]
+    public let readSeconds: UInt64
 
     public init(
         id: String,
@@ -90,7 +94,11 @@ public struct LibraryEntry: Codable, Sendable, Identifiable, Equatable, Hashable
         jobId: String? = nil,
         enhanceState: String = "none",
         outputPath: String? = nil,
-        missing: Bool = false
+        missing: Bool = false,
+        offlineReason: String? = nil,
+        starred: Bool = false,
+        tags: [String] = [],
+        readSeconds: UInt64 = 0
     ) {
         self.id = id
         self.path = path
@@ -107,6 +115,55 @@ public struct LibraryEntry: Codable, Sendable, Identifiable, Equatable, Hashable
         self.enhanceState = enhanceState
         self.outputPath = outputPath
         self.missing = missing
+        self.offlineReason = offlineReason
+        self.starred = starred
+        self.tags = tags
+        self.readSeconds = readSeconds
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case id
+        case path
+        case kind
+        case title
+        case pageCount
+        case coverPath
+        case coverLen
+        case coverMtime
+        case lastReadPage
+        case addedAt
+        case lastOpenedAt
+        case jobId
+        case enhanceState
+        case outputPath
+        case missing
+        case offlineReason
+        case starred
+        case tags
+        case readSeconds
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        self.id = try container.decode(String.self, forKey: .id)
+        self.path = try container.decode(String.self, forKey: .path)
+        self.kind = try container.decode(String.self, forKey: .kind)
+        self.title = try container.decode(String.self, forKey: .title)
+        self.pageCount = try container.decode(UInt32.self, forKey: .pageCount)
+        self.coverPath = try container.decodeIfPresent(String.self, forKey: .coverPath)
+        self.coverLen = try container.decodeIfPresent(UInt64.self, forKey: .coverLen)
+        self.coverMtime = try container.decodeIfPresent(UInt64.self, forKey: .coverMtime)
+        self.lastReadPage = try container.decodeIfPresent(UInt32.self, forKey: .lastReadPage) ?? 0
+        self.addedAt = try container.decode(String.self, forKey: .addedAt)
+        self.lastOpenedAt = try container.decodeIfPresent(String.self, forKey: .lastOpenedAt)
+        self.jobId = try container.decodeIfPresent(String.self, forKey: .jobId)
+        self.enhanceState = try container.decodeIfPresent(String.self, forKey: .enhanceState) ?? "none"
+        self.outputPath = try container.decodeIfPresent(String.self, forKey: .outputPath)
+        self.missing = try container.decodeIfPresent(Bool.self, forKey: .missing) ?? false
+        self.offlineReason = try container.decodeIfPresent(String.self, forKey: .offlineReason)
+        self.starred = try container.decodeIfPresent(Bool.self, forKey: .starred) ?? false
+        self.tags = try container.decodeIfPresent([String].self, forKey: .tags) ?? []
+        self.readSeconds = try container.decodeIfPresent(UInt64.self, forKey: .readSeconds) ?? 0
     }
 }
 
@@ -210,6 +267,7 @@ public struct EnhanceOptionsDto: Codable, Sendable, Equatable {
     public var gpuId: Int32?
     public var engine: String?
     public var cuganModel: String?
+    public var hybridBw: Bool?
 
     public init(
         preset: String? = nil,
@@ -218,7 +276,8 @@ public struct EnhanceOptionsDto: Codable, Sendable, Equatable {
         tta: Bool? = nil,
         gpuId: Int32? = nil,
         engine: String? = nil,
-        cuganModel: String? = nil
+        cuganModel: String? = nil,
+        hybridBw: Bool? = nil
     ) {
         self.preset = preset
         self.scale = scale
@@ -227,6 +286,7 @@ public struct EnhanceOptionsDto: Codable, Sendable, Equatable {
         self.gpuId = gpuId
         self.engine = engine
         self.cuganModel = cuganModel
+        self.hybridBw = hybridBw
     }
 }
 

@@ -1,0 +1,14 @@
+{
+  "method": "library.set_meta",
+  "request": {
+    "id": "book-001",
+    "starred": true,
+    "tags": [
+      "favorites",
+      "sci-fi"
+    ]
+  },
+  "response": {
+    "ok": true
+  }
+}

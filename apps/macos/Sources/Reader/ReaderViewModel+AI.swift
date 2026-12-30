@@ -23,7 +23,13 @@ extension ReaderViewModel {
         }
     }
 
-    public func applyAiConfig(engineId: String, scale: Int? = nil, noise: Int, enableIfOff: Bool) {
+    public func applyAiConfig(
+        engineId: String,
+        scale: Int? = nil,
+        noise: Int,
+        hybridBwRouting: Bool? = nil,
+        enableIfOff: Bool
+    ) {
         let normalized = EngineCatalog.normalizeEngineId(engineId)
         let profile = EngineCatalog.profile(id: normalized, in: engines)
         let targetScale = Int(profile.clampedScale(UInt8(clamping: scale ?? enhanceScale)))
@@ -32,7 +38,8 @@ extension ReaderViewModel {
         let engineChanged = (selectedEngineId != normalized)
         let scaleChanged = (enhanceScale != targetScale)
         let noiseChanged = profile.supportsNoise && (enhanceNoise != targetNoise)
-        let anyChanged = engineChanged || scaleChanged || noiseChanged
+        let hybridChanged = hybridBwRouting.map { $0 != self.hybridBwRouting } ?? false
+        let anyChanged = engineChanged || scaleChanged || noiseChanged || hybridChanged
 
         isApplyingAiConfig = true
         if engineChanged {
@@ -43,6 +50,9 @@ extension ReaderViewModel {
         }
         if noiseChanged {
             enhanceNoise = targetNoise
+        }
+        if let hybridBwRouting, hybridChanged {
+            self.hybridBwRouting = hybridBwRouting
         }
         isApplyingAiConfig = false
 
@@ -218,6 +228,9 @@ extension ReaderViewModel {
                     await self?.ensurePagesLoaded(missing)
                 }
             }
+            if !colorFilter.isIdentity {
+                scheduleColorFilter(for: visibleIndexes)
+            }
             Task { try? await client.cancelReaderEnhance() }
         }
     }
@@ -248,7 +261,7 @@ extension ReaderViewModel {
     }
 
     func currentAiSignature(_ opts: EnhanceOptionsDto) -> String {
-        "\(sourcePath)|\(opts.engine ?? "")|\(opts.scale ?? 0)|\(opts.noiseLevel ?? 0)|\(opts.tta ?? false)"
+        "\(sourcePath)|\(opts.engine ?? "")|\(opts.scale ?? 0)|\(opts.noiseLevel ?? 0)|\(opts.tta ?? false)|\(hybridBwRouting)"
     }
 
     public func scheduleAiSync() {
@@ -267,7 +280,8 @@ extension ReaderViewModel {
             viewMode: viewMode,
             spread: spread,
             totalPages: total,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: activeWidePages
         )
         let targetIndexes = vis + prefetch
         let uncachedVisNow = vis.filter { enhancedFiles[$0] == nil }
@@ -470,7 +484,8 @@ public enum ReaderAiPrefetchPlanner {
         viewMode: ReaderViewMode,
         spread: SpreadMode,
         totalPages: Int,
-        coverOffset: Bool
+        coverOffset: Bool,
+        widePages: Set<Int> = []
     ) -> [Int] {
         guard totalPages > 0, let last = visible.last else { return [] }
         if viewMode == .webtoon {
@@ -481,14 +496,16 @@ public enum ReaderAiPrefetchPlanner {
             dir: 1,
             spread: spread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: widePages
         )
         guard nextStart != pageIndex, nextStart > last else { return [] }
         let nextSpread = ReaderNavigation.visiblePageIndexes(
             index: nextStart,
             spread: spread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: widePages
         )
         let visSet = Set(visible)
         return nextSpread.filter { !visSet.contains($0) }
@@ -501,7 +518,8 @@ public enum ReaderAiPrefetchPlanner {
         viewMode: ReaderViewMode,
         spread: SpreadMode,
         totalPages: Int,
-        coverOffset: Bool
+        coverOffset: Bool,
+        widePages: Set<Int> = []
     ) -> [Int] {
         if direction >= 0 {
             return prefetchIndexes(
@@ -510,7 +528,8 @@ public enum ReaderAiPrefetchPlanner {
                 viewMode: viewMode,
                 spread: spread,
                 totalPages: totalPages,
-                coverOffset: coverOffset
+                coverOffset: coverOffset,
+                widePages: widePages
             )
         }
         guard totalPages > 0, let first = visible.first else { return [] }
@@ -522,14 +541,16 @@ public enum ReaderAiPrefetchPlanner {
             dir: -1,
             spread: spread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: widePages
         )
         guard prevStart != pageIndex, prevStart < first else { return [] }
         let prevSpread = ReaderNavigation.visiblePageIndexes(
             index: prevStart,
             spread: spread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: widePages
         )
         let visSet = Set(visible)
         return prevSpread.filter { !visSet.contains($0) }

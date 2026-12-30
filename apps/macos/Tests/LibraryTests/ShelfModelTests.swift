@@ -342,4 +342,80 @@ struct ShelfModelTests {
         #expect(CollectionSmartHelper.decodeDraggedCollectionVolumeId(CollectionSmartHelper.dragCollectionVolumePrefix + "vol-2") == "vol-2")
         #expect(CollectionSmartHelper.decodeDraggedCollectionVolumeId("purecomic-book-id:vol-2") == nil)
     }
+
+    @Test("LibraryPrefsStore clamps gridCardWidth to 120...240 with default 168")
+    func libraryPrefsGridCardWidthClamping() {
+        let suiteName = "purecomic-library-prefs-test-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        #expect(LibraryPrefsStore.loadGridCardWidth(defaults: defaults) == 168)
+
+        LibraryPrefsStore.saveGridCardWidth(80, defaults: defaults)
+        #expect(LibraryPrefsStore.loadGridCardWidth(defaults: defaults) == 120)
+
+        LibraryPrefsStore.saveGridCardWidth(500, defaults: defaults)
+        #expect(LibraryPrefsStore.loadGridCardWidth(defaults: defaults) == 240)
+
+        LibraryPrefsStore.saveGridCardWidth(192, defaults: defaults)
+        #expect(LibraryPrefsStore.loadGridCardWidth(defaults: defaults) == 192)
+
+        LibraryPrefsStore.saveGridCardWidth(.nan, defaults: defaults)
+        #expect(LibraryPrefsStore.loadGridCardWidth(defaults: defaults) == 168)
+    }
+
+    @Test("LibraryStatsHelper formats reading durations in Chinese")
+    func libraryStatsFormatReadDuration() {
+        #expect(LibraryStatsHelper.formatReadDuration(0) == "不足 1 分钟")
+        #expect(LibraryStatsHelper.formatReadDuration(59) == "不足 1 分钟")
+        #expect(LibraryStatsHelper.formatReadDuration(60) == "1 分钟")
+        #expect(LibraryStatsHelper.formatReadDuration(720) == "12 分钟")
+        #expect(LibraryStatsHelper.formatReadDuration(7200) == "2 小时")
+        #expect(LibraryStatsHelper.formatReadDuration(12300) == "3 小时 25 分")
+    }
+
+    @Test("LibraryStatsHelper computes basic stats, tag frequencies, and total duration")
+    func libraryStatsComputeBasicStats() {
+        let unread = makeEntry(id: "u", title: "Unread", pageCount: 10, lastReadPage: 0)
+        let reading = makeEntry(id: "r", title: "Reading", pageCount: 10, lastReadPage: 4)
+        let finished = makeEntry(id: "f", title: "Finished", pageCount: 10, lastReadPage: 9)
+        let missing = makeEntry(id: "m", title: "Missing", pageCount: 10, lastReadPage: 3, missing: true)
+        let col = LibraryCollection(id: "c1", title: "Series", entryIds: ["u", "f"], coverEntryId: nil)
+
+        let starredIds: Set<String> = ["r", "f"]
+        let tagsById: [String: [String]] = [
+            "u": ["Sci-Fi", " Vol 2 ", ""],
+            "r": ["Sci-Fi", "Sci-Fi", "Vol 10"],
+            "f": ["Action", "Vol 10"],
+            "m": ["Vol 2"]
+        ]
+        let secondsById: [String: UInt64] = [
+            "u": 120,
+            "r": 600,
+            "f": 3600,
+            "m": 30
+        ]
+
+        let stats = LibraryStatsHelper.computeBasicStats(
+            entries: [unread, reading, finished, missing],
+            collections: [col],
+            starredOf: { starredIds.contains($0.id) },
+            tagsOf: { tagsById[$0.id] ?? [] },
+            readSecondsOf: { secondsById[$0.id] ?? 0 }
+        )
+
+        #expect(stats.totalBooks == 4)
+        #expect(stats.collectionCount == 1)
+        #expect(stats.finishedCount == 1)
+        #expect(stats.readingCount == 1)
+        #expect(stats.unreadCount == 1)
+        #expect(stats.starredCount == 2)
+        #expect(stats.totalReadSeconds == 4350)
+        #expect(stats.allTags == [
+            TagCount(tag: "Sci-Fi", count: 2),
+            TagCount(tag: "Vol 2", count: 2),
+            TagCount(tag: "Vol 10", count: 2),
+            TagCount(tag: "Action", count: 1)
+        ])
+    }
 }

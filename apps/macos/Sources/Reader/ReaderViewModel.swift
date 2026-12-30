@@ -41,6 +41,7 @@ public final class ReaderViewModel {
     public let client: any ReaderDaemonServing
     public var onBackToLibrary: (() async -> Void)?
     public var onSwitchVolume: ((LibraryEntry) async -> Void)?
+    public var onRecordReadTime: ((_ path: String, _ seconds: UInt64) async -> Void)?
 
     public var collectionContext: ReaderCollectionContext?
     public var showNextVolumePrompt: Bool = false
@@ -66,6 +67,9 @@ public final class ReaderViewModel {
             ReaderPrefsStore.saveAutoCropMargins(autoCropMargins)
             if !sourcePath.isEmpty {
                 saveCurrentPref()
+                if autoCropMargins {
+                    scheduleCropDetection(for: visibleIndexes)
+                }
             }
         }
     }
@@ -74,8 +78,53 @@ public final class ReaderViewModel {
             guard !isRestoringBookPrefs else { return }
             ReaderPrefsStore.saveAutoDetectWideSpread(autoDetectWideSpread)
             if !sourcePath.isEmpty {
-                saveCurrentPref()
+                if viewMode == .page && spread == .double && totalPages > 0 {
+                    pageIndex = ReaderNavigation.alignIndex(
+                        pageIndex,
+                        spread: spread,
+                        total: totalPages,
+                        coverOffset: coverOffset,
+                        widePages: activeWidePages
+                    )
+                    saveCurrentPref()
+                    Task { await loadVisibleAndPreload() }
+                } else {
+                    saveCurrentPref()
+                }
             }
+        }
+    }
+
+    public var widePages: Set<Int> = []
+    public var activeWidePages: Set<Int> {
+        autoDetectWideSpread ? widePages : []
+    }
+    public var cropRects: [Int: CGRect] = [:]
+    public var tocItems: [ReaderTocItem] = []
+
+    public var colorFilter: ReaderColorFilter {
+        didSet {
+            guard colorFilter != oldValue else { return }
+            ReaderPrefsStore.saveColorFilter(colorFilter)
+            clearFilteredImageCache()
+            if !colorFilter.isIdentity && !sourcePath.isEmpty {
+                scheduleColorFilter(for: visibleIndexes)
+            }
+        }
+    }
+    public var filteredImages: [Int: NSImage] = [:]
+
+    public var hybridBwRouting: Bool {
+        didSet {
+            guard hybridBwRouting != oldValue else { return }
+            ReaderPrefsStore.saveHybridBwRouting(hybridBwRouting)
+            handleAiSettingsChanged()
+        }
+    }
+
+    public var keyPreset: ReaderKeyPreset {
+        didSet {
+            ReaderPrefsStore.saveKeyPreset(keyPreset)
         }
     }
 
@@ -159,6 +208,9 @@ public final class ReaderViewModel {
                     evictDistantImages(center: pageIndex, radius: spread == .double ? 3 : 1)
                 }
             }
+            if !colorFilter.isIdentity {
+                scheduleColorFilter(for: visibleIndexes)
+            }
         }
     }
     public var isEnhancing: Bool = false
@@ -167,6 +219,7 @@ public final class ReaderViewModel {
     public var errorMessage: String?
     public var edgeToast: String?
     public internal(set) var lastValidPageImages: [NSImage] = []
+    public internal(set) var lastValidCropRects: [CGRect] = []
     public var thumbnailImages: [Int: NSImage] = [:]
     public var displayStyle: ReaderDisplayStyle {
         didSet { ReaderPrefsStore.saveDisplayStyle(displayStyle) }
@@ -202,6 +255,12 @@ public final class ReaderViewModel {
     var bookAiNoise: Int?
     var contentClassifyTask: Task<Void, Never>?
     var classifiedSamplePaths: [String] = []
+    var inFlightCropPages: Set<Int> = []
+    var colorFilterTask: Task<Void, Never>?
+    var colorFilterGeneration: UInt64 = 0
+    @ObservationIgnored var filteredImageSourceIds: [Int: ObjectIdentifier] = [:]
+    var tocTask: Task<Void, Never>?
+    var sessionReadStart: Date?
 
     public init(client: any ReaderDaemonServing) {
         self.client = client
@@ -214,6 +273,9 @@ public final class ReaderViewModel {
         self.webtoonMaxWidth = ReaderPrefsStore.loadWebtoonMaxWidth()
         self.autoCropMargins = ReaderPrefsStore.loadAutoCropMargins()
         self.autoDetectWideSpread = ReaderPrefsStore.loadAutoDetectWideSpread()
+        self.colorFilter = ReaderPrefsStore.loadColorFilter()
+        self.hybridBwRouting = ReaderPrefsStore.loadHybridBwRouting()
+        self.keyPreset = ReaderPrefsStore.loadKeyPreset()
     }
 
     public var totalPages: Int {
@@ -236,8 +298,16 @@ public final class ReaderViewModel {
             index: pageIndex,
             spread: spread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: activeWidePages
         )
+    }
+
+    public func activeCropRect(for index: Int) -> CGRect {
+        guard autoCropMargins, let rect = cropRects[index] else {
+            return MarginCropAnalyzer.fullRect
+        }
+        return MarginCropAnalyzer.clampedNormalizedRect(rect)
     }
 
     public var visibleImages: [NSImage] {
@@ -247,6 +317,25 @@ public final class ReaderViewModel {
     public var canvasDisplayImages: [NSImage] {
         let current = visibleImages
         return current.isEmpty ? lastValidPageImages : current
+    }
+
+    public var canvasCropRects: [CGRect] {
+        let current = visibleIndexes.compactMap { idx -> CGRect? in
+            guard displayImage(for: idx) != nil else { return nil }
+            return activeCropRect(for: idx)
+        }
+        return current.isEmpty ? lastValidCropRects : current
+    }
+
+    func updateLastValidSnapshot() {
+        let pairs = visibleIndexes.compactMap { idx -> (NSImage, CGRect)? in
+            guard let img = displayImage(for: idx) else { return nil }
+            return (img, activeCropRect(for: idx))
+        }
+        if !pairs.isEmpty {
+            lastValidPageImages = pairs.map(\.0)
+            lastValidCropRects = pairs.map(\.1)
+        }
     }
 
     public enum EnhanceVisibleState: Equatable, Sendable {
@@ -275,11 +364,18 @@ public final class ReaderViewModel {
         webtoonMetricsRecomputeCount += 1
         var aspects: [CGFloat] = []
         var widths: [CGFloat] = []
+        var detectedWide: Set<Int> = []
         aspects.reserveCapacity(pixelSizes.count)
         widths.reserveCapacity(pixelSizes.count)
-        for s in pixelSizes.values where s.width > 0 && s.height > 0 {
+        for (idx, s) in pixelSizes where s.width > 0 && s.height > 0 {
             aspects.append(s.height / s.width)
             widths.append(s.width)
+            if (s.width / s.height) > 1.15 {
+                detectedWide.insert(idx)
+            }
+        }
+        if widePages != detectedWide {
+            widePages = detectedWide
         }
         estimatedWebtoonAspect = WebtoonStripMath.medianSample(aspects) ?? WebtoonStripMath.defaultAspect
         webtoonNaturalWidth = WebtoonStripMath.medianSample(widths)
@@ -304,7 +400,7 @@ public final class ReaderViewModel {
         return visibleIndexes.contains { enhancedImages[$0] == nil && instantPreviewImages[$0] != nil }
     }
 
-    public func displayImage(for index: Int) -> NSImage? {
+    func rawDisplayImage(for index: Int) -> NSImage? {
         if aiEnhanceOn && !showOriginalComparison {
             if let enh = enhancedImages[index] {
                 return enh
@@ -315,6 +411,148 @@ public final class ReaderViewModel {
             return originalImages[index]
         }
         return originalImages[index] ?? enhancedImages[index] ?? instantPreviewImages[index]
+    }
+
+    public func displayImage(for index: Int) -> NSImage? {
+        guard let base = rawDisplayImage(for: index) else { return nil }
+        if !colorFilter.isIdentity,
+           let filtered = filteredImages[index],
+           let expectedId = filteredImageSourceIds[index],
+           expectedId == imageIdentity(base) {
+            return filtered
+        }
+        return base
+    }
+
+    func imageIdentity(_ image: NSImage) -> ObjectIdentifier {
+        if let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            return ObjectIdentifier(cg)
+        }
+        return ObjectIdentifier(image)
+    }
+
+    func clearFilteredImageCache() {
+        colorFilterTask?.cancel()
+        colorFilterTask = nil
+        colorFilterGeneration &+= 1
+        filteredImages.removeAll()
+        filteredImageSourceIds.removeAll()
+    }
+
+    func scheduleColorFilter(for indexes: [Int]) {
+        guard !colorFilter.isIdentity else { return }
+        let activeFilter = colorFilter
+        let gen = sessionGeneration
+        let filterGen = colorFilterGeneration
+        let src = sourcePath
+        let targets: [(Int, ObjectIdentifier, CGImage)] = indexes.compactMap { idx in
+            guard let base = rawDisplayImage(for: idx) else { return nil }
+            let srcId = imageIdentity(base)
+            if filteredImages[idx] != nil && filteredImageSourceIds[idx] == srcId {
+                return nil
+            }
+            guard let cg = base.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return nil
+            }
+            return (idx, srcId, cg)
+        }
+        guard !targets.isEmpty else { return }
+
+        colorFilterTask?.cancel()
+        colorFilterTask = Task { @MainActor [weak self] in
+            let results = await withTaskGroup(of: (Int, ObjectIdentifier, CGImage?).self) { group in
+                for (idx, srcId, cg) in targets {
+                    group.addTask(priority: .userInitiated) {
+                        let out = MetalInstantEnhancer.shared.applyColorFilter(cgImage: cg, filter: activeFilter)
+                        return (idx, srcId, out)
+                    }
+                }
+                var collected: [(Int, ObjectIdentifier, CGImage?)] = []
+                for await pair in group {
+                    collected.append(pair)
+                }
+                return collected
+            }
+            guard !Task.isCancelled,
+                  let self,
+                  self.sessionGeneration == gen,
+                  self.colorFilterGeneration == filterGen,
+                  self.sourcePath == src,
+                  self.colorFilter == activeFilter else { return }
+            var changed = false
+            for (idx, srcId, outCg) in results {
+                if let outCg {
+                    self.filteredImages[idx] = NSImage(
+                        cgImage: outCg,
+                        size: NSSize(width: outCg.width, height: outCg.height)
+                    )
+                    self.filteredImageSourceIds[idx] = srcId
+                    changed = true
+                }
+            }
+            if changed {
+                self.updateLastValidSnapshot()
+            }
+        }
+    }
+
+    func scheduleCropDetection(for indexes: [Int]) {
+        guard autoCropMargins else { return }
+        let gen = sessionGeneration
+        let src = sourcePath
+        let targets: [(Int, CGImage)] = indexes.compactMap { idx in
+            guard cropRects[idx] == nil, !inFlightCropPages.contains(idx) else { return nil }
+            guard let image = originalImages[idx] ?? enhancedImages[idx],
+                  let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                return nil
+            }
+            return (idx, cg)
+        }
+        guard !targets.isEmpty else { return }
+        for (idx, _) in targets {
+            inFlightCropPages.insert(idx)
+        }
+
+        Task { @MainActor [weak self] in
+            let results = await withTaskGroup(of: (Int, CGRect).self) { group in
+                for (idx, cg) in targets {
+                    group.addTask(priority: .utility) {
+                        (idx, MarginCropAnalyzer.detectContentRect(in: cg))
+                    }
+                }
+                var collected: [(Int, CGRect)] = []
+                for await item in group {
+                    collected.append(item)
+                }
+                return collected
+            }
+            guard let self, self.sessionGeneration == gen, self.sourcePath == src else { return }
+            var updated = false
+            for (idx, rect) in results {
+                self.inFlightCropPages.remove(idx)
+                self.cropRects[idx] = rect
+                updated = true
+            }
+            if updated {
+                self.updateLastValidSnapshot()
+            }
+        }
+    }
+
+    func flushReadTime() {
+        guard let start = sessionReadStart, !sourcePath.isEmpty else {
+            sessionReadStart = nil
+            return
+        }
+        let elapsed = Date().timeIntervalSince(start)
+        sessionReadStart = nil
+        guard elapsed >= 5.0 else { return }
+        let seconds = UInt64(elapsed.rounded(.down))
+        guard seconds >= 5, let recorder = onRecordReadTime else { return }
+        let path = sourcePath
+        Task {
+            await recorder(path, seconds)
+        }
     }
 
     public var engineProfiles: [EngineProfile] {
@@ -332,6 +570,7 @@ public final class ReaderViewModel {
         jobId: String?,
         collectionContext: ReaderCollectionContext? = nil
     ) async {
+        flushReadTime()
         sessionGeneration &+= 1
         let sessionGen = sessionGeneration
         aiGeneration &+= 1
@@ -349,12 +588,21 @@ public final class ReaderViewModel {
         contentClassifyTask?.cancel()
         contentClassifyTask = nil
         classifiedSamplePaths.removeAll()
+        tocTask?.cancel()
+        tocTask = nil
+        tocItems.removeAll()
+        clearFilteredImageCache()
+        cropRects.removeAll()
+        inFlightCropPages.removeAll()
+        widePages.removeAll()
+        lastValidCropRects.removeAll()
         self.detectedContentKind = .unknown
         inFlightAiPages.removeAll()
         inFlightAiSignature = ""
         needsAiResyncAfterInFlight = false
 
         self.sourcePath = sourcePath
+        self.sessionReadStart = Date()
         self.bookTitle = title
         self.jobId = jobId
         self.shouldTouchLibrary = (entry != nil)
@@ -411,6 +659,20 @@ public final class ReaderViewModel {
             guard sessionGeneration == sessionGen else { return }
             self.readerState = state
 
+            let tocSource = sourcePath
+            let tocPages = state.pages
+            tocTask?.cancel()
+            tocTask = Task { @MainActor [weak self] in
+                let items = await Task.detached(priority: .utility) {
+                    ReaderTocBuilder.build(sourcePath: tocSource, pages: tocPages)
+                }.value
+                guard !Task.isCancelled,
+                      let self,
+                      self.sessionGeneration == sessionGen,
+                      self.sourcePath == tocSource else { return }
+                self.tocItems = items
+            }
+
             if !hasExplicitViewPref && WebtoonDetect.shouldDefaultWebtoon(pageNames: state.pages.map(\.name)) {
                 self.viewMode = .webtoon
             }
@@ -420,7 +682,8 @@ public final class ReaderViewModel {
                 initialPage,
                 spread: activeSpread,
                 total: Int(state.pageCount),
-                coverOffset: self.coverOffset
+                coverOffset: self.coverOffset,
+                widePages: self.activeWidePages
             )
 
             if self.viewMode == .webtoon && self.pageIndex > 0 {
@@ -461,7 +724,8 @@ public final class ReaderViewModel {
             choice: choice,
             currentIndex: pageIndex,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: activeWidePages
         )
         let prevView = viewMode
         viewMode = target.view
@@ -501,7 +765,8 @@ public final class ReaderViewModel {
             target,
             spread: activeSpread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: activeWidePages
         )
         if viewMode == .webtoon {
             pageIndex = aligned
@@ -531,7 +796,8 @@ public final class ReaderViewModel {
             dir: dir,
             spread: activeSpread,
             total: totalPages,
-            coverOffset: coverOffset
+            coverOffset: coverOffset,
+            widePages: activeWidePages
         )
         if next != pageIndex {
             showNextVolumePrompt = false
@@ -556,6 +822,7 @@ public final class ReaderViewModel {
 
     public func switchToVolume(_ entry: LibraryEntry) async {
         showNextVolumePrompt = false
+        flushReadTime()
         saveCurrentPref()
         if let onSwitchVolume {
             await onSwitchVolume(entry)
@@ -609,7 +876,8 @@ public final class ReaderViewModel {
             pageIndex,
             spread: spread,
             total: totalPages,
-            coverOffset: enabled
+            coverOffset: enabled,
+            widePages: activeWidePages
         )
         saveCurrentPref()
         Task { await loadVisibleAndPreload() }
@@ -689,6 +957,7 @@ public final class ReaderViewModel {
     }
 
     public func closeReader() async {
+        flushReadTime()
         sessionGeneration &+= 1
         aiGeneration &+= 1
         preloadTask?.cancel()
@@ -703,6 +972,13 @@ public final class ReaderViewModel {
         contentClassifyTask?.cancel()
         contentClassifyTask = nil
         classifiedSamplePaths.removeAll()
+        tocTask?.cancel()
+        tocTask = nil
+        tocItems.removeAll()
+        clearFilteredImageCache()
+        cropRects.removeAll()
+        inFlightCropPages.removeAll()
+        widePages.removeAll()
         detectedContentKind = .unknown
         let closingSource = sourcePath
         let closingPage = UInt32(max(0, pageIndex))
@@ -725,6 +1001,7 @@ public final class ReaderViewModel {
         enhancedImages.removeAll()
         instantPreviewImages.removeAll()
         lastValidPageImages.removeAll()
+        lastValidCropRects.removeAll()
         thumbnailImages.removeAll()
         pixelSizes.removeAll()
         decodedOriginalMaxPx.removeAll()

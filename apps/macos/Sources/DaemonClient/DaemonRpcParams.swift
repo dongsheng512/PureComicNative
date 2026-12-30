@@ -29,6 +29,17 @@ struct TouchLibraryParams: Encodable {
     let page: UInt32?
 }
 
+struct SetEntryMetaParams: Encodable {
+    let id: String
+    let starred: Bool?
+    let tags: [String]?
+}
+
+struct AddReadTimeParams: Encodable {
+    let path: String
+    let seconds: UInt64
+}
+
 struct CreateCollectionParams: Encodable {
     let title: String
     let entryIds: [String]

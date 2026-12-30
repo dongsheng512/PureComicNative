@@ -256,7 +256,7 @@ fn library_collections_scan_and_external_validation() {
     );
     assert_eq!(dissolved["result"]["ok"], true);
 
-    // 5. touch + remove_entry
+    // 5. touch + set_meta + add_read_time + remove_entry
     let touched = rpc_call(
         &mut stdin,
         &mut reader,
@@ -265,6 +265,35 @@ fn library_collections_scan_and_external_validation() {
         json!({ "path": path1, "page": 0 }),
     );
     assert_eq!(touched["result"]["ok"], true);
+
+    let set_meta = rpc_call(
+        &mut stdin,
+        &mut reader,
+        14,
+        "library.set_meta",
+        json!({ "id": id1, "starred": true, "tags": [" Fav ", "fav", "Action"] }),
+    );
+    assert_eq!(set_meta["result"]["ok"], true);
+
+    let added_time = rpc_call(
+        &mut stdin,
+        &mut reader,
+        15,
+        "library.add_read_time",
+        json!({ "path": path1, "seconds": 95 }),
+    );
+    assert_eq!(added_time["result"]["ok"], true);
+
+    let listed_meta = rpc_call(&mut stdin, &mut reader, 16, "library.list", json!({}));
+    let meta_entry = listed_meta["result"]["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|e| e["id"].as_str() == Some(id1.as_str()))
+        .unwrap();
+    assert_eq!(meta_entry["starred"], true);
+    assert_eq!(meta_entry["tags"], json!(["Fav", "Action"]));
+    assert_eq!(meta_entry["readSeconds"], 95);
 
     let removed_entry = rpc_call(
         &mut stdin,

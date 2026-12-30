@@ -9,13 +9,15 @@ struct CollectionDetailView: View {
     @Bindable var vm: LibraryViewModel
     @State private var showAddBooksSheet = false
 
-    private let gridColumns = [
-        GridItem(
-            .adaptive(minimum: AppDesign.gridMinCardWidth, maximum: AppDesign.gridMaxCardWidth),
-            spacing: AppDesign.cardSpacing,
-            alignment: .top
-        )
-    ]
+    private var gridColumns: [GridItem] {
+        [
+            GridItem(
+                .adaptive(minimum: vm.gridCardWidth, maximum: vm.gridCardWidth),
+                spacing: AppDesign.cardSpacing,
+                alignment: .top
+            )
+        ]
+    }
 
     private var activeCoverId: String? {
         ShelfModel.coverVolume(collection: collection, volumes: volumes)?.id
